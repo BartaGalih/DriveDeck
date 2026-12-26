@@ -1,0 +1,37 @@
+# go build artifacts
+/drivedeck
+/server
+/tmp/
+
+# generated frontend output
+/backend/web/dist/assets/
+/backend/web/dist/index.html
+/web/dist/
+
+# local dependencies and caches
+/web/node_modules/
+/node_modules/
+.npm/
+.cache/
+.vite/
+
+# local runtime data and environment secrets
+/.local/
+/data/
+.env
+.env.*
+!.env.example
+
+# sqlc and local tooling artifacts
+/bin/
+/coverage/
+*.prof
+*.test
+
+# editors and operating systems
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+

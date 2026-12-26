@@ -1,0 +1,516 @@
+openapi: 3.0.3
+info:
+  title: DriveDeck API
+  version: 1.0.0
+  description: API contract for DriveDeck milestones 1 and 2.
+servers:
+  - url: /
+tags:
+  - name: Health
+  - name: Authentication
+  - name: Drive accounts
+  - name: Files
+paths:
+  /api/v1/health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      security: []
+      responses:
+        '200':
+          description: Service is ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /api/v1/auth/session:
+    get:
+      tags: [Authentication]
+      operationId: getSession
+      security: []
+      responses:
+        '200':
+          description: Current authentication state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+
+  /api/v1/auth/login:
+    post:
+      tags: [Authentication]
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Login succeeded. Sets the session cookie.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Authentication]
+      operationId: logout
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204':
+          description: Session ended and cookie cleared.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+
+  /api/v1/auth/csrf:
+    get:
+      tags: [Authentication]
+      operationId: getCsrfToken
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: A CSRF token for the current session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CsrfResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/auth/password:
+    post:
+      tags: [Authentication]
+      operationId: changePassword
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '204':
+          description: Password changed. All other sessions are revoked.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+
+  /api/v1/drive/accounts:
+    get:
+      tags: [Drive accounts]
+      operationId: listDriveAccounts
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Connected Google Drive accounts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/drive/accounts/connect:
+    post:
+      tags: [Drive accounts]
+      operationId: startDriveAccountConnection
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: OAuth authorization URL and its expiry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthStartResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+        '503':
+          description: Google OAuth is not configured.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/drive/accounts/connect/callback:
+    get:
+      tags: [Drive accounts]
+      operationId: completeDriveAccountConnection
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: error
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: error_description
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '302':
+          description: Redirects to the account view after processing the callback.
+          headers:
+            Location:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/drive/accounts/{accountId}:
+    delete:
+      tags: [Drive accounts]
+      operationId: disconnectDriveAccount
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204':
+          description: Account disconnected and its cached metadata removed.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/drive/accounts/{accountId}/reconnect:
+    post:
+      tags: [Drive accounts]
+      operationId: reconnectDriveAccount
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: OAuth authorization URL for reconnecting the account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthStartResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/drive/accounts/{accountId}/files:
+    get:
+      tags: [Files]
+      operationId: listDriveFiles
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - name: parentId
+          in: query
+          description: Google Drive folder ID. Omit for the account root.
+          required: false
+          schema:
+            type: string
+        - name: cursor
+          in: query
+          description: Opaque continuation cursor returned by a previous response.
+          required: false
+          schema:
+            type: string
+        - name: pageSize
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - name: orderBy
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [name, modifiedTime]
+            default: name
+        - name: orderDirection
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
+      responses:
+        '200':
+          description: A page of folders and files for one account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: drivedeck_session
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+  headers:
+    SessionCookie:
+      description: Opaque HttpOnly session cookie. Secure outside local development.
+      schema:
+        type: string
+  parameters:
+    AccountId:
+      name: accountId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CsrfHeader:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: Request is invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Authentication is required or credentials are invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    CsrfFailure:
+      description: CSRF token is missing or invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Resource was not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: Too many login attempts.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          example: unauthorized
+        message:
+          type: string
+          example: Authentication required.
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+    LoginRequest:
+      type: object
+      required: [password]
+      properties:
+        password:
+          type: string
+          format: password
+          minLength: 1
+    SessionResponse:
+      type: object
+      required: [authenticated]
+      properties:
+        authenticated:
+          type: boolean
+        user:
+          $ref: '#/components/schemas/Owner'
+        expiresAt:
+          type: string
+          format: date-time
+    Owner:
+      type: object
+      required: [role]
+      properties:
+        role:
+          type: string
+          enum: [owner]
+    CsrfResponse:
+      type: object
+      required: [token]
+      properties:
+        token:
+          type: string
+    ChangePasswordRequest:
+      type: object
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword:
+          type: string
+          format: password
+          minLength: 1
+        newPassword:
+          type: string
+          format: password
+          minLength: 12
+    Account:
+      type: object
+      required: [id, email, status, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        status:
+          type: string
+          enum: [connected, reconnect_required, connecting, disconnected]
+        statusMessage:
+          type: string
+          nullable: true
+        storageUsedBytes:
+          type: integer
+          format: int64
+          nullable: true
+        storageLimitBytes:
+          type: integer
+          format: int64
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    AccountListResponse:
+      type: object
+      required: [accounts]
+      properties:
+        accounts:
+          type: array
+          items:
+            $ref: '#/components/schemas/Account'
+    OAuthStartResponse:
+      type: object
+      required: [authorizationUrl, expiresAt]
+      properties:
+        authorizationUrl:
+          type: string
+          format: uri
+        expiresAt:
+          type: string
+          format: date-time
+    DriveFile:
+      type: object
+      required: [id, accountId, name, mimeType, isFolder, trashed, modifiedTime]
+      properties:
+        id:
+          type: string
+        accountId:
+          type: string
+          format: uuid
+        parentId:
+          type: string
+          nullable: true
+        name:
+          type: string
+        mimeType:
+          type: string
+        isFolder:
+          type: boolean
+        sizeBytes:
+          type: integer
+          format: int64
+          nullable: true
+        modifiedTime:
+          type: string
+          format: date-time
+        md5Checksum:
+          type: string
+          nullable: true
+        trashed:
+          type: boolean
+        webViewUrl:
+          type: string
+          format: uri
+          nullable: true
+    FileListResponse:
+      type: object
+      required: [files, nextCursor]
+      properties:
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/DriveFile'
+        nextCursor:
+          type: string
+          nullable: true
+        fetchedAt:
+          type: string
+          format: date-time

@@ -1,0 +1,10 @@
+version: '2'
+sql:
+  - engine: sqlite
+    schema: backend/migrations/001_initial.sql
+    queries: backend/internal/database/queries
+    gen:
+      go:
+        package: dbqueries
+        out: backend/internal/database/dbqueries
+        emit_empty_slices: true

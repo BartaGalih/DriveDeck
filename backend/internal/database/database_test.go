@@ -1,0 +1,108 @@
+package database
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"testing"
+
+	_ "modernc.org/sqlite"
+)
+
+func TestOpenAppliesInitialMigration(t *testing.T) {
+	databasePath := filepath.Join(t.TempDir(), "drivedeck.db")
+	db, err := Open(context.Background(), databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	assertMigrationState(t, db)
+}
+
+func TestOpenDoesNotReapplyMigrations(t *testing.T) {
+	databasePath := filepath.Join(t.TempDir(), "drivedeck.db")
+	for attempt := 0; attempt < 2; attempt++ {
+		db, err := Open(context.Background(), databasePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertMigrationState(t, db)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestOpenEnablesForeignKeys(t *testing.T) {
+	databasePath := filepath.Join(t.TempDir(), "drivedeck.db")
+	db, err := Open(context.Background(), databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var enabled int
+	if err := db.QueryRow("PRAGMA foreign_keys").Scan(&enabled); err != nil {
+		t.Fatal(err)
+	}
+	if enabled != 1 {
+		t.Fatal("foreign keys are disabled")
+	}
+	if _, err := db.Exec(`INSERT INTO drive_file_cache (
+		account_id, drive_file_id, name, mime_type, is_folder, modified_time, created_at, updated_at
+	) VALUES ('missing', 'file', 'name', 'text/plain', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`); err == nil {
+		t.Fatal("expected the foreign-key constraint to reject an unknown account")
+	}
+}
+
+func TestMigrateRollsBackFailedMigration(t *testing.T) {
+	db, err := sql.Open("sqlite", "file::memory:?cache=shared&_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	migrationDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(migrationDir, "001_broken.sql"), []byte("CREATE TABLE partial_table (id INTEGER); INVALID SQL;"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err = migrate(context.Background(), db, os.DirFS(migrationDir))
+	if err == nil {
+		t.Fatal("expected the migration to fail")
+	}
+	var exists int
+	if queryErr := db.QueryRow("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'partial_table')").Scan(&exists); queryErr != nil {
+		t.Fatal(queryErr)
+	}
+	if exists != 0 {
+		t.Fatal("failed migration left a partially-created table")
+	}
+}
+
+func assertMigrationState(t *testing.T, db *sql.DB) {
+	t.Helper()
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("expected one applied migration, got %d", count)
+
+	}
+	var version string
+	if err := db.QueryRow("SELECT version FROM schema_migrations").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != "001" {
+		t.Fatalf("expected migration 001, got %s", version)
+	}
+	var settingsCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM app_settings").Scan(&settingsCount); err != nil {
+		t.Fatal(err)
+	}
+	if settingsCount != 1 {
+		t.Fatalf("expected one settings row, got %d", settingsCount)
+	}
+}
