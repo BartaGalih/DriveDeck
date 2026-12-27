@@ -85,13 +85,65 @@ func TestHandlerLoginRateLimitAndSecureCookie(t *testing.T) {
 	limited.Body.Close()
 }
 
+func TestDriveConnectionCreatesAndConsumesOAuthState(t *testing.T) {
+	server := testServer(t)
+	server.config.GoogleOAuth = &config.GoogleOAuth{
+		ClientID: "client-id", ClientSecret: "client-secret",
+		RedirectURI:     "https://drive.example.com/api/v1/drive/accounts/connect/callback",
+		ConsentAudience: "external", AppStatus: "production",
+	}
+	client := newClient(t, server.Handler())
+	login := doJSON(t, client, http.MethodPost, "/api/v1/auth/login", `{"password":"initial secure password"}`, nil)
+	if login.StatusCode != http.StatusOK {
+		t.Fatalf("login status: %d", login.StatusCode)
+	}
+	login.Body.Close()
+	csrfResponse := doJSON(t, client, http.MethodGet, "/api/v1/auth/csrf", "", nil)
+	var csrf struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(csrfResponse.Body).Decode(&csrf); err != nil {
+		t.Fatal(err)
+	}
+	csrfResponse.Body.Close()
+	start := doJSON(t, client, http.MethodPost, "/api/v1/drive/accounts/connect", "", map[string]string{"X-CSRF-Token": csrf.Token})
+	if start.StatusCode != http.StatusOK {
+		t.Fatalf("connect status: %d", start.StatusCode)
+	}
+	var payload struct {
+		AuthorizationURL string `json:"authorizationUrl"`
+	}
+	if err := json.NewDecoder(start.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	start.Body.Close()
+	parsed, err := url.Parse(payload.AuthorizationURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parsed.Query().Get("state")
+	if state == "" || parsed.Query().Get("scope") != config.GoogleDriveScope || parsed.Query().Get("access_type") != "offline" {
+		t.Fatal("authorization URL did not contain the required OAuth parameters")
+	}
+	callback := doJSON(t, client, http.MethodGet, "/api/v1/drive/accounts/connect/callback?state="+url.QueryEscape(state)+"&error=access_denied", "", nil)
+	if callback.StatusCode != http.StatusFound || callback.Header.Get("Location") != "/?oauth=cancelled" {
+		t.Fatalf("callback cancellation: %d %s", callback.StatusCode, callback.Header.Get("Location"))
+	}
+	callback.Body.Close()
+	reuse := doJSON(t, client, http.MethodGet, "/api/v1/drive/accounts/connect/callback?state="+url.QueryEscape(state)+"&error=access_denied", "", nil)
+	if reuse.StatusCode != http.StatusBadRequest {
+		t.Fatalf("reused state status: %d", reuse.StatusCode)
+	}
+	reuse.Body.Close()
+}
+
 func newClient(t *testing.T, handler http.Handler) *http.Client {
 	t.Helper()
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &http.Client{Jar: jar, Transport: roundTripTransport{handler: handler}}
+	return &http.Client{Jar: jar, Transport: roundTripTransport{handler: handler}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 type roundTripTransport struct{ handler http.Handler }
@@ -106,7 +158,10 @@ func (transport roundTripTransport) RoundTrip(request *http.Request) (*http.Resp
 
 func doJSON(t *testing.T, client *http.Client, method, path, body string, headers map[string]string) *http.Response {
 	t.Helper()
-	requestURL := &url.URL{Scheme: "http", Host: "drivedeck.test", Path: path}
+	requestURL, err := url.Parse("http://drivedeck.test" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	request, err := http.NewRequest(method, requestURL.String(), strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)

@@ -19,6 +19,7 @@ import (
 	"drivedeck/backend/internal/database"
 	"drivedeck/backend/web"
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/oauth2"
 )
 
 type Server struct {
@@ -81,6 +82,8 @@ func (server *Server) Handler() http.Handler {
 	router.Post("/api/v1/auth/logout", server.requireSession(server.logout))
 	router.Get("/api/v1/auth/csrf", server.requireSession(server.csrf))
 	router.Post("/api/v1/auth/password", server.requireSession(server.changePassword))
+	router.Post("/api/v1/drive/accounts/connect", server.requireSession(server.startDriveConnection))
+	router.Get("/api/v1/drive/accounts/connect/callback", server.requireSession(server.completeDriveConnection))
 	router.NotFound(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/api" || strings.HasPrefix(request.URL.Path, "/api/") {
 			writeError(writer, http.StatusNotFound, "not_found", "Resource not found.")
@@ -242,6 +245,50 @@ func (server *Server) changePassword(writer http.ResponseWriter, request *http.R
 		return
 	}
 	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (server *Server) startDriveConnection(writer http.ResponseWriter, request *http.Request) {
+	if !server.validCSRF(request) {
+		writeError(writer, http.StatusForbidden, "csrf_failed", "CSRF token is invalid.")
+		return
+	}
+	if server.config.GoogleOAuth == nil {
+		writeError(writer, http.StatusServiceUnavailable, "oauth_not_configured", "Google OAuth is not configured.")
+		return
+	}
+	session := request.Context().Value(sessionKey).(auth.Session)
+	state, expiresAt, err := server.store.CreateOAuthState(request.Context(), session)
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, "internal_error", "Unable to start Google authorization.")
+		return
+	}
+	url := server.config.GoogleOAuth.OAuth2Config().AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.ApprovalForce)
+	writeJSON(writer, http.StatusOK, map[string]any{"authorizationUrl": url, "expiresAt": expiresAt})
+}
+
+func (server *Server) completeDriveConnection(writer http.ResponseWriter, request *http.Request) {
+	if server.config.GoogleOAuth == nil {
+		writeError(writer, http.StatusServiceUnavailable, "oauth_not_configured", "Google OAuth is not configured.")
+		return
+	}
+	state := request.URL.Query().Get("state")
+	if err := server.store.ConsumeOAuthState(request.Context(), request.Context().Value(sessionKey).(auth.Session), state); err != nil {
+		if errors.Is(err, auth.ErrInvalidOAuthState) {
+			writeError(writer, http.StatusBadRequest, "invalid_oauth_state", "The Google authorization request is invalid or expired.")
+			return
+		}
+		writeError(writer, http.StatusInternalServerError, "internal_error", "Unable to verify Google authorization.")
+		return
+	}
+	if request.URL.Query().Get("error") != "" {
+		http.Redirect(writer, request, "/?oauth=cancelled", http.StatusFound)
+		return
+	}
+	if request.URL.Query().Get("code") == "" {
+		writeError(writer, http.StatusBadRequest, "missing_oauth_code", "Google did not return an authorization code.")
+		return
+	}
+	http.Redirect(writer, request, "/?oauth=authorized", http.StatusFound)
 }
 
 func (server *Server) validCSRF(request *http.Request) bool {

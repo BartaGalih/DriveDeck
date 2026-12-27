@@ -18,6 +18,9 @@ import (
 const sessionLifetime = 24 * time.Hour
 
 var ErrUnauthorized = errors.New("authentication required or credentials invalid")
+var ErrInvalidOAuthState = errors.New("invalid or expired OAuth state")
+
+const oauthStateLifetime = 10 * time.Minute
 
 type Store struct {
 	db      *sql.DB
@@ -173,6 +176,46 @@ func (store *Store) ResetPassword(ctx context.Context, password string) error {
 		}
 		return queries.DeleteAllSessions(ctx)
 	})
+}
+
+func (store *Store) CreateOAuthState(ctx context.Context, session Session) (string, time.Time, error) {
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return "", time.Time{}, err
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	expiresAt := now.Add(oauthStateLifetime)
+	state := base64.RawURLEncoding.EncodeToString(secret)
+	hash := sha256.Sum256([]byte(state))
+	err := store.transaction(ctx, func(queries *dbqueries.Queries) error {
+		if _, err := queries.DeleteExpiredOAuthStates(ctx, timestamp(now)); err != nil {
+			return err
+		}
+		return queries.CreateOAuthState(ctx, dbqueries.CreateOAuthStateParams{
+			StateHash: hash[:], SessionID: session.id[:], ExpiresAt: timestamp(expiresAt), CreatedAt: timestamp(now),
+		})
+	})
+	return state, expiresAt, err
+}
+
+func (store *Store) ConsumeOAuthState(ctx context.Context, session Session, state string) error {
+	if len(state) != 43 {
+		return ErrInvalidOAuthState
+	}
+	if _, err := base64.RawURLEncoding.Strict().DecodeString(state); err != nil {
+		return ErrInvalidOAuthState
+	}
+	hash := sha256.Sum256([]byte(state))
+	rows, err := store.queries.ConsumeOAuthState(ctx, dbqueries.ConsumeOAuthStateParams{
+		Now: sql.NullString{String: timestamp(time.Now()), Valid: true}, StateHash: hash[:], SessionID: session.id[:],
+	})
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return ErrInvalidOAuthState
+	}
+	return nil
 }
 
 func (store *Store) transaction(ctx context.Context, run func(*dbqueries.Queries) error) error {
