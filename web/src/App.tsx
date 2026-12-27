@@ -1,9 +1,374 @@
-import {useEffect,useState} from "react";
-import {AlertCircle,ArrowRight,Eye,EyeOff,LockKeyhole} from "lucide-react";
-type Session={authenticated:boolean;user?:{role:"owner"}};
-async function api<T>(path:string, options?:RequestInit):Promise<T>{const response=await fetch(path,{credentials:"same-origin",...options,headers:{"Content-Type":"application/json",...(options?.headers??{})}});const text=await response.text();const body=text?JSON.parse(text):{};if(!response.ok)throw new Error(body.message??"Something went wrong. Try again.");return body;}
-export default function App(){const [session,setSession]=useState<Session|null>(null);const [error,setError]=useState<string|null>(null);useEffect(()=>{api<Session>("/api/v1/auth/session").then(setSession).catch(()=>setError("We couldn’t check your session. Refresh to try again."));},[]);if(error)return <Status title="Something went wrong" body={error}/>;if(!session)return <Loading/>;return session.authenticated?<Home onSignOut={()=>setSession({authenticated:false})}/>:<SignIn onSignedIn={setSession}/>;}
-function SignIn({onSignedIn}:{onSignedIn:(session:Session)=>void}){const [password,setPassword]=useState("");const [show,setShow]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState<string|null>(null);async function submit(event:React.FormEvent){event.preventDefault();if(!password){setError("Enter your password to continue.");return;}setBusy(true);setError(null);try{onSignedIn(await api<Session>("/api/v1/auth/login",{method:"POST",body:JSON.stringify({password})}));}catch(cause){setError(cause instanceof Error?cause.message:"Unable to sign in.");}finally{setBusy(false);}}return <main className="auth-shell"><section className="auth-card" aria-labelledby="signin-title"><div className="brand-mark"><LockKeyhole size={18}/></div><p className="eyebrow">DriveDeck</p><h1 id="signin-title">Welcome back</h1><p className="intro">Sign in to manage your connected Drive accounts.</p><form onSubmit={submit} noValidate><label htmlFor="password">Owner password</label><div className="input-wrap"><input id="password" type={show?"text":"password"} value={password} onChange={event=>setPassword(event.target.value)} autoComplete="current-password" autoFocus aria-invalid={Boolean(error)}/><button className="icon-button" type="button" onClick={()=>setShow(!show)} aria-label={show?"Hide password":"Show password"}>{show?<EyeOff size={17}/>:<Eye size={17}/>}</button></div>{error&&<p className="error-text" role="alert"><AlertCircle size={15}/>{error}</p>}<button className="primary-button" type="submit" disabled={busy}>{busy?"Signing in…":"Sign in"}<ArrowRight size={16}/></button></form><p className="secure-note">Your credentials stay on this server.</p></section></main>}
-function Home({onSignOut}:{onSignOut:()=>void}){async function signOut(){const csrf=await api<{token:string}>("/api/v1/auth/csrf");await api("/api/v1/auth/logout",{method:"POST",headers:{"X-CSRF-Token":csrf.token}});onSignOut();}return <div className="app-shell"><aside className="sidebar"><div className="sidebar-header"><span className="brand-dot"/>DriveDeck</div><nav aria-label="Primary navigation"><button className="nav-item active">All files</button><button className="nav-item">Accounts</button><button className="nav-item">Trash</button></nav><div className="sidebar-footer"><button className="text-button" onClick={signOut}>Sign out</button></div></aside><main className="content"><header className="topbar"><span>All files</span><button className="secondary-button" disabled>Connect account</button></header><section className="empty-state"><div className="empty-icon"><LockKeyhole size={22}/></div><h1>Connect a Google account to see your files.</h1><p>Your Drive workspace will appear here once an account is connected.</p><button className="primary-button" disabled>Connect account <ArrowRight size={16}/></button></section></main></div>}
-function Loading(){return <main className="auth-shell"><section className="auth-card loading-card"><div className="skeleton icon"/><div className="skeleton line short"/><div className="skeleton line"/><div className="skeleton field"/></section></main>}
-function Status({title,body}:{title:string;body:string}){return <main className="auth-shell"><section className="auth-card status-card"><div className="status-icon"><AlertCircle size={20}/></div><h1>{title}</h1><p className="intro">{body}</p><button className="secondary-button" onClick={()=>location.reload()}>Refresh</button></section></main>}
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  ChevronRight,
+  Download,
+  File,
+  Folder,
+  HardDrive,
+  LockKeyhole,
+  LogOut,
+  Menu,
+  MoreVertical,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  Undo2,
+  X,
+} from "lucide-react";
+
+type Session = { authenticated: boolean; user?: { role: "owner" } };
+type Account = {
+  id: string;
+  email: string;
+  status: "connected" | "reconnect_required" | "connecting" | "disconnected";
+  statusMessage: string | null;
+  storageUsedBytes: number | null;
+  storageLimitBytes: number | null;
+};
+type DriveFile = {
+  id: string;
+  accountId: string;
+  accountEmail?: string;
+  parentId: string | null;
+  name: string;
+  mimeType: string;
+  isFolder: boolean;
+  sizeBytes: number | null;
+  modifiedTime: string;
+  webViewUrl?: string | null;
+  trashed?: boolean;
+};
+type DriveWarning = { accountId: string; accountEmail: string; code: string; message: string };
+type FolderCrumb = { id: string; name: string };
+
+async function api<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    ...options,
+    headers: { "Content-Type": "application/json", ...(options?.headers ?? {}) },
+  });
+  const text = await response.text();
+  const body = text ? JSON.parse(text) : {};
+  if (!response.ok) throw new Error(body.message ?? "Something went wrong. Try again.");
+  return body;
+}
+
+export default function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api<Session>("/api/v1/auth/session")
+      .then(setSession)
+      .catch(() => setError("We couldn’t check your session. Refresh to try again."));
+  }, []);
+  if (error) return <Status title="Something went wrong" body={error} />;
+  if (!session) return <Loading />;
+  return session.authenticated ? <Home onSignOut={() => setSession({ authenticated: false })} /> : <SignIn onSignedIn={setSession} />;
+}
+
+function SignIn({ onSignedIn }: { onSignedIn: (session: Session) => void }) {
+  const [password, setPassword] = useState("");
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!password) { setError("Enter your password to continue."); return; }
+    setBusy(true);
+    setError(null);
+    try { onSignedIn(await api<Session>("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ password }) })); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to sign in."); }
+    finally { setBusy(false); }
+  }
+  return <main className="auth-shell"><section className="auth-card" aria-labelledby="signin-title">
+    <div className="brand-mark"><LockKeyhole size={18} /></div><p className="eyebrow">DriveDeck</p><h1 id="signin-title">Welcome back</h1>
+    <p className="intro">Sign in to manage your connected Drive accounts.</p>
+    <form onSubmit={submit} noValidate><label htmlFor="password">Owner password</label>
+      <div className="input-wrap"><input id="password" type={show ? "text" : "password"} value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" autoFocus aria-invalid={Boolean(error)} />
+        <button className="icon-button" type="button" onClick={() => setShow(!show)} aria-label={show ? "Hide password" : "Show password"}>{show ? "Hide" : "Show"}</button>
+      </div>
+      {error && <p className="error-text" role="alert"><AlertCircle size={15} />{error}</p>}
+      <button className="primary-button" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}<ArrowRight size={16} /></button>
+    </form><p className="secure-note">Your credentials stay on this server.</p>
+  </section></main>;
+}
+
+function Home({ onSignOut }: { onSignOut: () => void }) {
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [selectedAccount, setSelectedAccount] = useState<string | null>(null);
+  const [mergedView, setMergedView] = useState(true);
+  const [trashView, setTrashView] = useState(false);
+  const [searchText, setSearchText] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [folders, setFolders] = useState<FolderCrumb[]>([]);
+  const [files, setFiles] = useState<DriveFile[]>([]);
+  const [driveWarnings, setDriveWarnings] = useState<DriveWarning[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadingAccounts, setLoadingAccounts] = useState(true);
+  const [loadingFiles, setLoadingFiles] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [previewFile, setPreviewFile] = useState<DriveFile | null>(null);
+  const [movingFile, setMovingFile] = useState<DriveFile | null>(null);
+  const [undoFile, setUndoFile] = useState<DriveFile | null>(null);
+  const [busyFile, setBusyFile] = useState<string | null>(null);
+  const [draggingFile, setDraggingFile] = useState<DriveFile | null>(null);
+  const uploadInput = useRef<HTMLInputElement>(null);
+  const activeAccount = accounts.find(account => account.id === selectedAccount) ?? null;
+
+  async function loadAccounts() {
+    setLoadingAccounts(true);
+    setError(null);
+    try {
+      const result = await api<{ accounts: Account[] }>("/api/v1/drive/accounts");
+      setAccounts(result.accounts);
+      setSelectedAccount(current => current && result.accounts.some(account => account.id === current) ? current : null);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to load accounts."); }
+    finally { setLoadingAccounts(false); }
+  }
+
+  useEffect(() => { void loadAccounts(); }, []);
+  useEffect(() => {
+    if (!mergedView && !selectedAccount) { setFiles([]); return; }
+    let cancelled = false;
+    setLoadingFiles(true);
+    setError(null);
+    const params = new URLSearchParams({ pageSize: "100", orderBy: "name", orderDirection: "asc", trashed: String(trashView) });
+    if (mergedView) {
+      if (searchQuery) params.set("query", searchQuery);
+    } else {
+      const parent = folders.at(-1)?.id;
+      if (parent) params.set("parentId", parent);
+    }
+    const path = mergedView ? `/api/v1/drive/files?${params}` : `/api/v1/drive/accounts/${selectedAccount}/files?${params}`;
+    api<{ files: DriveFile[]; nextCursor: string | null; warnings?: DriveWarning[] }>(path)
+      .then(result => { if (!cancelled) { setFiles(result.files); setNextCursor(result.nextCursor); setDriveWarnings(result.warnings ?? []); } })
+      .catch(cause => { if (!cancelled) setError(cause instanceof Error ? cause.message : "Unable to load files."); })
+      .finally(() => { if (!cancelled) setLoadingFiles(false); });
+    return () => { cancelled = true; };
+  }, [selectedAccount, mergedView, folders, searchQuery, trashView]);
+
+  async function loadMore() {
+    if ((!mergedView && !selectedAccount) || !nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    setError(null);
+    const params = new URLSearchParams({ pageSize: "100", orderBy: "name", orderDirection: "asc", cursor: nextCursor, trashed: String(trashView) });
+    if (mergedView) {
+      if (searchQuery) params.set("query", searchQuery);
+    } else {
+      const parent = folders.at(-1)?.id;
+      if (parent) params.set("parentId", parent);
+    }
+    try {
+      const path = mergedView ? `/api/v1/drive/files?${params}` : `/api/v1/drive/accounts/${selectedAccount}/files?${params}`;
+      const result = await api<{ files: DriveFile[]; nextCursor: string | null; warnings?: DriveWarning[] }>(path);
+      setFiles(current => [...current, ...result.files]);
+      setNextCursor(result.nextCursor);
+      setDriveWarnings(current => [...current.filter(item => !result.warnings?.some(next => next.accountId === item.accountId)), ...(result.warnings ?? [])]);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to load more files."); }
+    finally { setLoadingMore(false); }
+  }
+
+  async function startConnect(accountId?: string) {
+    setConnecting(true);
+    setError(null);
+    try {
+      const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
+      const path = accountId ? `/api/v1/drive/accounts/${accountId}/reconnect` : "/api/v1/drive/accounts/connect";
+      const result = await api<{ authorizationUrl: string }>(path, { method: "POST", headers: { "X-CSRF-Token": csrf.token } });
+      location.assign(result.authorizationUrl);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to connect Google Drive."); setConnecting(false); }
+  }
+
+  async function signOut() {
+    try {
+      const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
+      await api("/api/v1/auth/logout", { method: "POST", headers: { "X-CSRF-Token": csrf.token } });
+      onSignOut();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to sign out."); }
+  }
+
+  async function changePassword(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    try {
+      const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
+      await api("/api/v1/auth/password", {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrf.token },
+        body: JSON.stringify({ currentPassword: data.get("currentPassword"), newPassword: data.get("newPassword") }),
+      });
+      setPasswordOpen(false);
+      setError(null);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to change password."); }
+  }
+
+  async function uploadFiles(filesToUpload: FileList | File[], accountId = selectedAccount, parentId = folders.at(-1)?.id) {
+    if (!accountId) { setError("Choose a Drive account before uploading."); return; }
+    for (const file of Array.from(filesToUpload)) {
+      setBusyFile(file.name);
+      try {
+        const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
+        const form = new FormData();
+        form.append("file", file, file.name);
+        const params = new URLSearchParams();
+        if (parentId) params.set("parentId", parentId);
+        const response = await fetch(`/api/v1/drive/accounts/${accountId}/files?${params}`, { method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": csrf.token }, body: form });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message ?? "Upload failed.");
+      } catch (cause) { setError(cause instanceof Error ? cause.message : `Unable to upload ${file.name}.`); break; }
+    }
+    setBusyFile(null);
+    if (!mergedView && selectedAccount === accountId) setFolders(current => [...current]);
+  }
+
+  async function renameFile(file: DriveFile) {
+    const name = window.prompt("New file name", file.name)?.trim();
+    if (!name || name === file.name) return;
+    try {
+      setBusyFile(file.id);
+      const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
+      await api(`/api/v1/drive/accounts/${file.accountId}/files/${file.id}`, { method: "PATCH", headers: { "X-CSRF-Token": csrf.token }, body: JSON.stringify({ name }) });
+      setFiles(current => current.map(item => item.id === file.id && item.accountId === file.accountId ? { ...item, name } : item));
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to rename file."); }
+    finally { setBusyFile(null); }
+  }
+
+  async function trashFile(file: DriveFile) {
+    try {
+      setBusyFile(file.id);
+      const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
+      await api(`/api/v1/drive/accounts/${file.accountId}/files/${file.id}/trash`, { method: "POST", headers: { "X-CSRF-Token": csrf.token } });
+      setFiles(current => current.filter(item => item.id !== file.id || item.accountId !== file.accountId));
+      setUndoFile(file);
+      window.setTimeout(() => setUndoFile(current => current?.id === file.id ? null : current), 8000);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to move file to trash."); }
+    finally { setBusyFile(null); }
+  }
+
+  async function undoTrash() {
+    if (!undoFile) return;
+    const file = undoFile;
+    try {
+      setBusyFile(file.id);
+      const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
+      const restored = await api<DriveFile>(`/api/v1/drive/accounts/${file.accountId}/files/${file.id}/restore`, { method: "POST", headers: { "X-CSRF-Token": csrf.token } });
+      setUndoFile(null);
+      setFiles(current => (trashView ? current.filter(item => item.id !== file.id || item.accountId !== file.accountId) : [...current, restored].sort((left, right) => left.name.localeCompare(right.name))));
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to restore file."); }
+    finally { setBusyFile(null); }
+  }
+
+  async function moveFile(file: DriveFile, parentId: string, destinationAccountId: string) {
+    if (file.accountId !== destinationAccountId) { setError("Move files within the same Drive account only."); return; }
+    try {
+      setBusyFile(file.id);
+      const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
+      const moved = await api<DriveFile>(`/api/v1/drive/accounts/${file.accountId}/files/${file.id}/move`, { method: "POST", headers: { "X-CSRF-Token": csrf.token }, body: JSON.stringify({ parentId }) });
+      if (!mergedView && selectedAccount === file.accountId) {
+        const currentParent = folders.at(-1)?.id ?? "";
+        if (currentParent !== parentId) setFiles(current => current.filter(item => item.id !== file.id || item.accountId !== file.accountId));
+        else setFiles(current => current.map(item => item.id === file.id && item.accountId === file.accountId ? moved : item));
+      }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to move file."); }
+    finally { setBusyFile(null); setDraggingFile(null); }
+  }
+
+  function selectAccount(id: string) { setSelectedAccount(id); setMergedView(false); setTrashView(false); setFolders([]); setSearchQuery(""); setSearchText(""); }
+  function showMergedFiles() { setSelectedAccount(null); setMergedView(true); setTrashView(false); setFolders([]); }
+  function showTrash() { setSelectedAccount(null); setMergedView(true); setTrashView(true); setFolders([]); setSearchQuery(""); setSearchText(""); }
+  function submitSearch(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSelectedAccount(null);
+    setMergedView(true);
+    setTrashView(false);
+    setFolders([]);
+    setSearchQuery(searchText.trim());
+  }
+  const heading = trashView ? "Trash" : searchQuery ? "Search results" : mergedView ? "All files" : (folders.at(-1)?.name ?? activeAccount?.email ?? "All files");
+
+  return <div className="app-shell">
+    {sidebarOpen && <button className="drawer-backdrop" aria-label="Close account menu" onClick={() => setSidebarOpen(false)} />}
+    <aside className={`sidebar ${sidebarOpen ? "drawer-open" : ""}`}>
+      <div className="sidebar-header"><span className="brand-dot" />DriveDeck</div>
+      <nav aria-label="Drive accounts">
+        <button className={`nav-item all-files-nav ${mergedView && !searchQuery ? "active" : ""}`} onClick={() => { showMergedFiles(); setSearchQuery(""); setSearchText(""); setSidebarOpen(false); }}><HardDrive size={15} />All files</button>
+        <button className={`nav-item trash-target ${trashView ? "active" : ""} ${draggingFile ? "drag-active" : ""}`} onClick={() => { showTrash(); setSidebarOpen(false); }} onDragOver={event => { if (event.dataTransfer.types.includes("application/x-drivedeck-file")) event.preventDefault(); }} onDrop={event => { const raw = event.dataTransfer.getData("application/x-drivedeck-file"); if (raw) { event.preventDefault(); const file = JSON.parse(raw) as DriveFile; void trashFile(file); setSidebarOpen(false); } }}><Trash2 size={15} />Trash</button>
+        <div className="sidebar-section-label">Accounts</div>
+        {loadingAccounts ? <div className="account-loading" aria-label="Loading accounts"><span className="skeleton line" /></div> : accounts.map(account => <button key={account.id} className={`account-nav ${selectedAccount === account.id ? "active" : ""}`} onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void uploadFiles(event.dataTransfer.files, account.id, undefined); setSidebarOpen(false); } }} onClick={() => { selectAccount(account.id); setSidebarOpen(false); }}>
+          <span className="account-email">{account.email}</span>
+          {account.status === "reconnect_required" ? <span className="reconnect-label"><AlertCircle size={13} />Reconnect</span> : <Storage account={account} />}
+        </button>)}
+        <button className="nav-item add-account" onClick={() => void startConnect()} disabled={connecting}><Plus size={15} />Add account</button>
+      </nav>
+      <div className="sidebar-footer"><button className="text-button" onClick={() => setPasswordOpen(true)}>Change password</button><button className="text-button signout-button" onClick={() => void signOut()}><LogOut size={14} />Sign out</button></div>
+    </aside>
+    <main className="content">
+      <header className="topbar"><button className="mobile-menu" aria-label={sidebarOpen ? "Close accounts" : "Open accounts"} onClick={() => setSidebarOpen(!sidebarOpen)}>{sidebarOpen ? <X size={18} /> : <Menu size={18} />}</button><div className="breadcrumbs">{activeAccount && folders.length > 0 && <button onClick={() => setFolders([])}>{activeAccount.email}</button>}{folders.map((folder, index) => <span className="crumb" key={folder.id}><ChevronRight size={14} />{index === folders.length - 1 ? folder.name : <button onClick={() => setFolders(folders.slice(0, index + 1))}>{folder.name}</button>}</span>)}{!activeAccount && <span>{searchQuery ? "Search" : "All files"}</span>}</div>
+        <form className="search-form" role="search" onSubmit={submitSearch}><Search size={15} /><input aria-label="Search filenames across accounts" placeholder="Search all accounts" value={searchText} onChange={event => setSearchText(event.target.value)} /><button type="submit">Search</button></form>
+        {activeAccount?.status === "reconnect_required" && <button className="secondary-button" onClick={() => void startConnect(activeAccount.id)} disabled={connecting}><RefreshCw size={15} />Reconnect</button>}
+      </header>
+      <section className="file-view">
+        <div className="page-heading"><div>{folders.length > 0 && <button className="back-button" onClick={() => setFolders(folders.slice(0, -1))}><ArrowLeft size={15} />Back</button>}<h1>{heading}</h1>{activeAccount && <p>{activeAccount.email}</p>}</div>
+          <div className="page-actions"><input ref={uploadInput} className="visually-hidden" type="file" multiple onChange={event => { if (event.target.files) void uploadFiles(event.target.files); event.target.value = ""; }} /><select className="upload-destination" aria-label="Upload destination account" value={selectedAccount ?? ""} onChange={event => selectAccount(event.target.value)}><option value="">Choose account</option>{accounts.filter(account => account.status === "connected").map(account => <option key={account.id} value={account.id}>{account.email}</option>)}</select><button className="secondary-button" onClick={() => uploadInput.current?.click()} disabled={!selectedAccount || Boolean(busyFile)}><Plus size={15} />{busyFile ? `Uploading ${busyFile}…` : "Upload"}</button><button className="primary-button connect-button" onClick={() => void startConnect()} disabled={connecting}><Plus size={16} />{connecting ? "Connecting…" : "Connect account"}</button></div>
+        </div>
+        {error && <div className="inline-error" role="alert"><AlertCircle size={16} /><span>{error}</span><button className="text-button" onClick={() => activeAccount ? selectAccount(activeAccount.id) : void loadAccounts()}>Retry</button></div>}
+        {driveWarnings.map(warning => <div className="inline-warning" role="status" key={warning.accountId}><AlertCircle size={16} /><span><strong>{warning.accountEmail}:</strong> {warning.message}</span>{warning.code === "drive_reconnect_required" && <button className="text-button" onClick={() => void startConnect(warning.accountId)}>Reconnect</button>}</div>)}
+        {!loadingAccounts && accounts.length === 0 ? <section className="empty-state"><div className="empty-icon"><HardDrive size={22} /></div><h2>Connect a Google account to see your files.</h2><p>Your Drive workspace will appear here once an account is connected.</p><button className="primary-button" onClick={() => void startConnect()} disabled={connecting}>Add account<ArrowRight size={16} /></button></section> : <div className="file-table-wrap" onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void uploadFiles(event.dataTransfer.files); } }}>
+          <table className="file-table"><thead><tr><th>Name</th>{mergedView && <th>Account</th>}<th>Modified</th><th>Size</th><th aria-label="Actions" /></tr></thead>
+            <tbody>{loadingFiles ? <>{[0, 1, 2, 3, 4].map(row => <tr className="loading-row" key={row}><td><span className="skeleton line" /></td><td><span className="skeleton line short" /></td><td><span className="skeleton line short" /></td><td /></tr>)}</> : files.map(file => <tr key={file.id}>
+              <td onDragOver={event => { if (file.isFolder && (event.dataTransfer.types.includes("Files") || event.dataTransfer.types.includes("application/x-drivedeck-file"))) event.preventDefault(); }} onDrop={event => { if (!file.isFolder) return; if (event.dataTransfer.files.length) { event.preventDefault(); event.stopPropagation(); void uploadFiles(event.dataTransfer.files, file.accountId, file.id); } else { const raw = event.dataTransfer.getData("application/x-drivedeck-file"); if (raw) { event.preventDefault(); event.stopPropagation(); const dragged = JSON.parse(raw) as DriveFile; void moveFile(dragged, file.id, file.accountId); } } }}><button className={`file-name ${file.isFolder ? "folder-name" : ""}`} draggable onDragStart={event => { event.dataTransfer.setData("application/x-drivedeck-file", JSON.stringify(file)); event.dataTransfer.effectAllowed = "move"; setDraggingFile(file); }} onDragEnd={() => setDraggingFile(null)} onClick={() => { if (!file.isFolder) { setPreviewFile(file); return; } if (mergedView) { setSelectedAccount(file.accountId); setMergedView(false); setSearchQuery(""); setSearchText(""); setFolders([{ id: file.id, name: file.name }]); } else { setFolders([...folders, { id: file.id, name: file.name }]); } }}><span className="file-icon">{file.isFolder ? <Folder size={17} /> : <File size={16} />}</span>{file.name}</button></td>
+              {mergedView && <td className="file-meta account-cell">{file.accountEmail ?? accounts.find(account => account.id === file.accountId)?.email ?? "—"}</td>}
+              <td className="file-meta">{formatDate(file.modifiedTime)}</td><td className="file-meta">{formatSize(file.sizeBytes)}</td><td className="row-actions"><button className="icon-button row-menu-trigger" aria-label={`Actions for ${file.name}`} title="Actions"><MoreVertical size={16} /></button><div className="action-menu"><button onClick={() => setPreviewFile(file)}>Preview</button><a href={`/api/v1/drive/accounts/${file.accountId}/files/${file.id}/content`} download><Download size={14} />Download</a>{!file.trashed && <><button onClick={() => void renameFile(file)} disabled={busyFile === file.id}><Pencil size={14} />Rename</button><button onClick={() => setMovingFile(file)} disabled={busyFile === file.id}><Folder size={14} />Move to folder</button><button className="danger-menu-item" onClick={() => void trashFile(file)} disabled={busyFile === file.id}><Trash2 size={14} />Move to trash</button></>}{file.trashed && <button onClick={() => { setUndoFile(file); void undoTrash(); }} disabled={busyFile === file.id}><Undo2 size={14} />Restore</button>}</div></td></tr>)}</tbody>
+          </table>
+          {!loadingFiles && !error && files.length === 0 && <div className="folder-empty">{searchQuery ? "No files match your search." : activeAccount ? "This folder is empty." : "No files found in connected accounts."}</div>}
+          {nextCursor && <div className="load-more"><button className="secondary-button" onClick={() => void loadMore()} disabled={loadingMore}>{loadingMore ? "Loading…" : "Load more files"}</button></div>}
+        </div>}
+      </section>
+    </main>
+    {previewFile && <PreviewDialog file={previewFile} onClose={() => setPreviewFile(null)} />}
+    {movingFile && <div className="dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setMovingFile(null); }}><section className="password-dialog move-dialog" role="dialog" aria-modal="true" aria-labelledby="move-title"><button className="dialog-close" aria-label="Close move dialog" onClick={() => setMovingFile(null)}><X size={17} /></button><h2 id="move-title">Move to folder</h2><p>{movingFile.name}</p><button className="move-destination" onClick={() => { void moveFile(movingFile, "", movingFile.accountId); setMovingFile(null); }}>Drive root</button>{files.filter(file => file.isFolder && file.accountId === movingFile.accountId && file.id !== movingFile.id).map(folder => <button className="move-destination" key={folder.id} onClick={() => { void moveFile(movingFile, folder.id, movingFile.accountId); setMovingFile(null); }}><Folder size={15} />{folder.name}</button>)}</section></div>}
+    {undoFile && <div className="undo-toast" role="status"><span>Moved “{undoFile.name}” to trash.</span><button onClick={() => void undoTrash()} disabled={busyFile === undoFile.id}><Undo2 size={15} />Undo</button><button className="toast-close" aria-label="Dismiss undo" onClick={() => setUndoFile(null)}><X size={15} /></button></div>}
+    {passwordOpen && <div className="dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setPasswordOpen(false); }}><section className="password-dialog" role="dialog" aria-modal="true" aria-labelledby="password-title"><button className="dialog-close" aria-label="Close" onClick={() => setPasswordOpen(false)}><X size={17} /></button><h2 id="password-title">Change password</h2><p>Enter your current password and choose a new one.</p><form onSubmit={changePassword}><label htmlFor="current-password">Current password</label><input id="current-password" name="currentPassword" type="password" autoComplete="current-password" required /><label htmlFor="new-password">New password</label><input id="new-password" name="newPassword" type="password" autoComplete="new-password" minLength={12} required /><button className="primary-button" type="submit">Save password</button></form></section></div>}
+  </div>;
+}
+
+function PreviewDialog({ file, onClose }: { file: DriveFile; onClose: () => void }) {
+  const source = `/api/v1/drive/accounts/${file.accountId}/files/${file.id}/content?preview=true`;
+  const supported = (file.mimeType.startsWith("image/") && file.mimeType !== "image/svg+xml") || file.mimeType === "application/pdf" || file.mimeType.startsWith("text/") || file.mimeType.startsWith("audio/") || file.mimeType.startsWith("video/") || file.mimeType.startsWith("application/vnd.google-apps.");
+  const download = source.replace("preview=true", "preview=false");
+  return <div className="dialog-backdrop preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><section className="preview-dialog" role="dialog" aria-modal="true" aria-label={`Preview ${file.name}`}><header className="preview-header"><strong>{file.name}</strong>{file.webViewUrl && <a href={file.webViewUrl} target="_blank" rel="noreferrer">Open in Google Drive</a>}<a href={download} download><Download size={15} />Download</a><button className="dialog-close" aria-label="Close preview" onClick={onClose}><X size={17} /></button></header>{supported ? file.mimeType.startsWith("video/") ? <video controls src={source} /> : file.mimeType.startsWith("audio/") ? <audio controls src={source} /> : <iframe title={`Preview ${file.name}`} src={source} sandbox="allow-same-origin" /> : <div className="preview-unsupported"><File size={28} /><h2>Preview unavailable</h2><p>This file type cannot be safely previewed. Download it to view it.</p><a className="primary-button" href={download} download><Download size={15} />Download file</a></div>}</section></div>;
+}
+
+function Storage({ account }: { account: Account }) {
+  const used = account.storageUsedBytes;
+  const limit = account.storageLimitBytes;
+  const ratio = used !== null && limit ? Math.min(100, (used / limit) * 100) : 0;
+  return <span className="storage"><span className="storage-track"><span style={{ width: `${ratio}%` }} /></span><span>{formatSize(used)} of {formatSize(limit)} used</span></span>;
+}
+
+function formatSize(size: number | null) {
+  if (size === null || !Number.isFinite(size)) return "—";
+  if (size < 1024) return `${size} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = size / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  return `${value.toFixed(value >= 10 ? 1 : 2)} ${units[unit]}`;
+}
+
+function formatDate(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date);
+}
+
+function Loading() { return <main className="auth-shell"><section className="auth-card loading-card"><div className="skeleton icon" /><div className="skeleton line short" /><div className="skeleton line" /><div className="skeleton field" /></section></main>; }
+function Status({ title, body }: { title: string; body: string }) { return <main className="auth-shell"><section className="auth-card status-card"><div className="status-icon"><AlertCircle size={20} /></div><h1>{title}</h1><p className="intro">{body}</p><button className="secondary-button" onClick={() => location.reload()}>Refresh</button></section></main>; }

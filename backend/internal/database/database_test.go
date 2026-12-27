@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
+	"drivedeck/backend/internal/database/dbqueries"
 	_ "modernc.org/sqlite"
 )
 
@@ -54,6 +56,64 @@ func TestOpenEnablesForeignKeys(t *testing.T) {
 		account_id, drive_file_id, name, mime_type, is_folder, modified_time, created_at, updated_at
 	) VALUES ('missing', 'file', 'name', 'text/plain', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`); err == nil {
 		t.Fatal("expected the foreign-key constraint to reject an unknown account")
+	}
+}
+
+func TestTwoWorkersCannotClaimSameTransferJob(t *testing.T) {
+	db, err := Open(context.Background(), filepath.Join(t.TempDir(), "claims.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	queries := dbqueries.New(db)
+	for _, accountID := range []string{"source", "destination"} {
+		err := queries.UpsertDriveAccount(context.Background(), dbqueries.UpsertDriveAccountParams{
+			ID: accountID, GoogleAccountID: "google-" + accountID, Email: accountID + "@example.test",
+			RefreshTokenCiphertext: []byte{1}, RefreshTokenNonce: make([]byte, 12),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := queries.CreateTransferJob(context.Background(), dbqueries.CreateTransferJobParams{
+		ID: "job-1", SourceAccountID: "source", DestinationAccountID: "destination",
+		SourceFileID: "file-1", Operation: "copy",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan int64, 2)
+	errors := make(chan error, 2)
+	var workers sync.WaitGroup
+	for range 2 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			<-start
+			claimed, err := queries.ClaimTransferJob(context.Background(), "job-1")
+			if err != nil {
+				errors <- err
+				return
+			}
+			results <- claimed
+		}()
+	}
+	close(start)
+	workers.Wait()
+	close(results)
+	close(errors)
+	for err := range errors {
+		t.Errorf("claim transfer job: %v", err)
+	}
+
+	claimedCount := int64(0)
+	for claimed := range results {
+		claimedCount += claimed
+	}
+	if claimedCount != 1 {
+		t.Fatalf("workers claimed the job %d times, want exactly once", claimedCount)
 	}
 }
 

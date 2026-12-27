@@ -135,6 +135,79 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /api/v1/drive/files:
+    get:
+      tags: [Files]
+      operationId: listMergedDriveFiles
+      security:
+        - sessionCookie: []
+      description: Lists one page from each connected account and merges the results. pageSize applies per account. The opaque encrypted cursor tracks continuation independently for every account.
+      parameters:
+        - name: query
+          in: query
+          required: false
+          description: Filename substring searched across every connected account.
+          schema:
+            type: string
+            maxLength: 500
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque encrypted cursor returned by a previous merged response. Keep query, pageSize, orderBy, and orderDirection unchanged.
+          schema:
+            type: string
+        - name: pageSize
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - name: orderBy
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [name, modifiedTime]
+            default: name
+        - name: orderDirection
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
+        - name: trashed
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: Merged file results labelled with their connected account. If only some accounts fail, available results are returned with per-account warnings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '502':
+          description: One or more connected Google Drive accounts could not be listed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: OAuth is not configured or Google Drive is temporarily rate limiting requests.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   /api/v1/drive/accounts/connect:
     post:
       tags: [Drive accounts]
@@ -190,7 +263,7 @@ paths:
             type: string
       responses:
         '302':
-          description: Redirects to the account view after processing the callback.
+          description: Redirects to the app after saving the connected account or handling cancellation. The redirect contains no Google credentials.
           headers:
             Location:
               schema:
@@ -199,6 +272,25 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+
+        '500':
+          description: Unable to verify state or save the connected account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: Google did not return usable credentials or Drive account details. Start a new connection to retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Google OAuth is not configured.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/v1/drive/accounts/{accountId}:
     delete:
@@ -258,7 +350,7 @@ paths:
             type: string
         - name: cursor
           in: query
-          description: Opaque continuation cursor returned by a previous response.
+          description: Opaque encrypted continuation cursor returned by a previous response. Keep pageSize, parentId, orderBy, and orderDirection unchanged while using it.
           required: false
           schema:
             type: string
@@ -284,6 +376,12 @@ paths:
             type: string
             enum: [asc, desc]
             default: asc
+        - name: trashed
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: A page of folders and files for one account.
@@ -295,6 +393,266 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          description: The account credential or metadata cache could not be read or updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: Google Drive could not be reached or rejected the saved credential.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Google OAuth is not configured or Google Drive is temporarily rate limiting requests.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    post:
+      tags: [Files]
+      operationId: uploadDriveFile
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - name: parentId
+          in: query
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: File uploaded through a resumable Drive upload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriveFile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+        '413':
+          description: Upload exceeds the 10 GiB limit.
+        '502':
+          description: Google Drive upload failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/drive/accounts/{accountId}/files/{fileId}:
+    patch:
+      tags: [Files]
+      operationId: updateDriveFile
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - name: fileId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                trashed:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated Drive file metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriveFile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+        '502':
+          description: Google Drive rejected or could not perform the update.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/drive/accounts/{accountId}/files/{fileId}/content:
+    get:
+      tags: [Files]
+      operationId: streamDriveFile
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - name: fileId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: preview
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Streamed file content. Google-native files are exported as PDF.
+          content:
+            application/octet-stream: {}
+            application/pdf: {}
+            image/*: {}
+            text/plain: {}
+            audio/*: {}
+            video/*: {}
+        '206':
+          description: Streamed byte range for media playback.
+          content:
+            application/octet-stream: {}
+            audio/*: {}
+            video/*: {}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          description: The requested file type cannot be safely previewed inline.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/drive/accounts/{accountId}/files/{fileId}/trash:
+    post:
+      tags: [Files]
+      operationId: trashDriveFile
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - name: fileId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: File moved to Drive trash; use restore to undo.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriveFile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+
+  /api/v1/drive/accounts/{accountId}/files/{fileId}/restore:
+    post:
+      tags: [Files]
+      operationId: restoreDriveFile
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - name: fileId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Trashed Drive file restored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriveFile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+
+  /api/v1/drive/accounts/{accountId}/files/{fileId}/move:
+    post:
+      tags: [Files]
+      operationId: moveDriveFile
+      description: Moves a file or folder into another folder in the same account. Folders cannot be moved into themselves or their descendants.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - name: fileId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                parentId:
+                  type: string
+                  description: Destination folder ID. An empty string moves the item to the Drive root.
+      responses:
+        '200':
+          description: Moved Drive item metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriveFile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+        '502':
+          description: Google Drive rejected the move.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
 components:
   securitySchemes:
@@ -468,13 +826,16 @@ components:
           format: date-time
     DriveFile:
       type: object
-      required: [id, accountId, name, mimeType, isFolder, trashed, modifiedTime]
+      required: [id, accountId, accountEmail, name, mimeType, isFolder, trashed, modifiedTime]
       properties:
         id:
           type: string
         accountId:
           type: string
           format: uuid
+        accountEmail:
+          type: string
+          format: email
         parentId:
           type: string
           nullable: true
@@ -514,3 +875,21 @@ components:
         fetchedAt:
           type: string
           format: date-time
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/MergedDriveWarning'
+    MergedDriveWarning:
+      type: object
+      required: [accountId, accountEmail, code, message]
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        accountEmail:
+          type: string
+          format: email
+        code:
+          type: string
+        message:
+          type: string

@@ -35,3 +35,39 @@ ON CONFLICT (account_id, drive_file_id) DO UPDATE SET
 
 -- name: GetCachedDriveFile :one
 SELECT * FROM drive_file_cache WHERE account_id = ? AND drive_file_id = ?;
+
+-- name: CreateTransferJob :exec
+INSERT INTO transfer_jobs (
+    id, source_account_id, destination_account_id, source_file_id,
+    operation, state, total_bytes, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, 'pending', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+-- name: GetTransferJob :one
+SELECT * FROM transfer_jobs WHERE id = ?;
+
+-- name: ListTransferJobs :many
+SELECT * FROM transfer_jobs ORDER BY created_at DESC, id DESC LIMIT ?;
+
+-- name: ClaimTransferJob :execrows
+UPDATE transfer_jobs
+SET state = 'running', error_message = NULL, started_at = CURRENT_TIMESTAMP,
+    finished_at = NULL, updated_at = CURRENT_TIMESTAMP
+WHERE id = ? AND state = 'pending';
+
+-- name: FailTransferJob :exec
+UPDATE transfer_jobs
+SET state = 'failed', error_message = ?, retry_count = retry_count + 1,
+    finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+WHERE id = ? AND state = 'running';
+
+-- name: RetryTransferJob :execrows
+UPDATE transfer_jobs
+SET state = 'pending', error_message = NULL, progress_bytes = 0,
+    started_at = NULL, finished_at = NULL, updated_at = CURRENT_TIMESTAMP
+WHERE id = ? AND state = 'failed';
+
+-- name: CompleteTransferJob :exec
+UPDATE transfer_jobs
+SET state = 'done', destination_file_id = ?, progress_bytes = total_bytes,
+    error_message = NULL, finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+WHERE id = ? AND state = 'running';

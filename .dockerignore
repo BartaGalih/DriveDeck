@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+.local
+data
+node_modules
+web/node_modules
+backend/web/dist
+server
+drivedeck
+*.db
+*.db-*
+.DS_Store

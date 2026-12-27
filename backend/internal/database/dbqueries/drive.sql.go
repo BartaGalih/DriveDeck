@@ -10,6 +10,66 @@ import (
 	"database/sql"
 )
 
+const claimTransferJob = `-- name: ClaimTransferJob :execrows
+UPDATE transfer_jobs
+SET state = 'running', error_message = NULL, started_at = CURRENT_TIMESTAMP,
+    finished_at = NULL, updated_at = CURRENT_TIMESTAMP
+WHERE id = ? AND state = 'pending'
+`
+
+func (q *Queries) ClaimTransferJob(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, claimTransferJob, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const completeTransferJob = `-- name: CompleteTransferJob :exec
+UPDATE transfer_jobs
+SET state = 'done', destination_file_id = ?, progress_bytes = total_bytes,
+    error_message = NULL, finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+WHERE id = ? AND state = 'running'
+`
+
+type CompleteTransferJobParams struct {
+	DestinationFileID sql.NullString
+	ID                string
+}
+
+func (q *Queries) CompleteTransferJob(ctx context.Context, arg CompleteTransferJobParams) error {
+	_, err := q.db.ExecContext(ctx, completeTransferJob, arg.DestinationFileID, arg.ID)
+	return err
+}
+
+const createTransferJob = `-- name: CreateTransferJob :exec
+INSERT INTO transfer_jobs (
+    id, source_account_id, destination_account_id, source_file_id,
+    operation, state, total_bytes, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, 'pending', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+`
+
+type CreateTransferJobParams struct {
+	ID                   string
+	SourceAccountID      string
+	DestinationAccountID string
+	SourceFileID         string
+	Operation            string
+	TotalBytes           sql.NullInt64
+}
+
+func (q *Queries) CreateTransferJob(ctx context.Context, arg CreateTransferJobParams) error {
+	_, err := q.db.ExecContext(ctx, createTransferJob,
+		arg.ID,
+		arg.SourceAccountID,
+		arg.DestinationAccountID,
+		arg.SourceFileID,
+		arg.Operation,
+		arg.TotalBytes,
+	)
+	return err
+}
+
 const deleteDriveAccount = `-- name: DeleteDriveAccount :execrows
 DELETE FROM drive_accounts WHERE id = ?
 `
@@ -20,6 +80,23 @@ func (q *Queries) DeleteDriveAccount(ctx context.Context, id string) (int64, err
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const failTransferJob = `-- name: FailTransferJob :exec
+UPDATE transfer_jobs
+SET state = 'failed', error_message = ?, retry_count = retry_count + 1,
+    finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+WHERE id = ? AND state = 'running'
+`
+
+type FailTransferJobParams struct {
+	ErrorMessage sql.NullString
+	ID           string
+}
+
+func (q *Queries) FailTransferJob(ctx context.Context, arg FailTransferJobParams) error {
+	_, err := q.db.ExecContext(ctx, failTransferJob, arg.ErrorMessage, arg.ID)
+	return err
 }
 
 const getCachedDriveFile = `-- name: GetCachedDriveFile :one
@@ -77,6 +154,33 @@ func (q *Queries) GetDriveAccount(ctx context.Context, id string) (DriveAccount,
 	return i, err
 }
 
+const getTransferJob = `-- name: GetTransferJob :one
+SELECT id, source_account_id, destination_account_id, source_file_id, destination_file_id, operation, state, error_message, progress_bytes, total_bytes, retry_count, created_at, updated_at, started_at, finished_at FROM transfer_jobs WHERE id = ?
+`
+
+func (q *Queries) GetTransferJob(ctx context.Context, id string) (TransferJob, error) {
+	row := q.db.QueryRowContext(ctx, getTransferJob, id)
+	var i TransferJob
+	err := row.Scan(
+		&i.ID,
+		&i.SourceAccountID,
+		&i.DestinationAccountID,
+		&i.SourceFileID,
+		&i.DestinationFileID,
+		&i.Operation,
+		&i.State,
+		&i.ErrorMessage,
+		&i.ProgressBytes,
+		&i.TotalBytes,
+		&i.RetryCount,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
+}
+
 const listDriveAccounts = `-- name: ListDriveAccounts :many
 SELECT id, email, status, status_message, storage_used_bytes, storage_limit_bytes, created_at, updated_at
 FROM drive_accounts ORDER BY email, id
@@ -123,6 +227,64 @@ func (q *Queries) ListDriveAccounts(ctx context.Context) ([]ListDriveAccountsRow
 		return nil, err
 	}
 	return items, nil
+}
+
+const listTransferJobs = `-- name: ListTransferJobs :many
+SELECT id, source_account_id, destination_account_id, source_file_id, destination_file_id, operation, state, error_message, progress_bytes, total_bytes, retry_count, created_at, updated_at, started_at, finished_at FROM transfer_jobs ORDER BY created_at DESC, id DESC LIMIT ?
+`
+
+func (q *Queries) ListTransferJobs(ctx context.Context, limit int64) ([]TransferJob, error) {
+	rows, err := q.db.QueryContext(ctx, listTransferJobs, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TransferJob{}
+	for rows.Next() {
+		var i TransferJob
+		if err := rows.Scan(
+			&i.ID,
+			&i.SourceAccountID,
+			&i.DestinationAccountID,
+			&i.SourceFileID,
+			&i.DestinationFileID,
+			&i.Operation,
+			&i.State,
+			&i.ErrorMessage,
+			&i.ProgressBytes,
+			&i.TotalBytes,
+			&i.RetryCount,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.StartedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const retryTransferJob = `-- name: RetryTransferJob :execrows
+UPDATE transfer_jobs
+SET state = 'pending', error_message = NULL, progress_bytes = 0,
+    started_at = NULL, finished_at = NULL, updated_at = CURRENT_TIMESTAMP
+WHERE id = ? AND state = 'failed'
+`
+
+func (q *Queries) RetryTransferJob(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, retryTransferJob, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const setDriveAccountStatus = `-- name: SetDriveAccountStatus :exec

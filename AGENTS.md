@@ -25,11 +25,11 @@ Run commands from the repository root.
 
 ```sh
 rtk go test ./...
-rtk CGO_ENABLED=0 go test ./...
+rtk env CGO_ENABLED=0 go test ./...
 rtk go build ./backend/cmd/server
 rtk go run ./backend/cmd/server
-rtk sqlc generate
-rtk npm --prefix web install
+rtk proxy go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0 generate
+rtk npm --prefix web ci
 rtk npm --prefix web run dev
 rtk npm --prefix web run build
 rtk npm --prefix web run lint
@@ -37,6 +37,8 @@ rtk docker build -t drivedeck .
 ```
 
 The frontend build must produce `backend/web/dist` before the Go binary or Docker image is built. Keep generated assets out of hand-written source directories.
+
+Regenerate the typed SQLite access layer with the pinned sqlc version using the command above. Keep the generator version pinned at `v1.30.0` so generated code remains reproducible.
 
 ## Startup configuration
 
@@ -59,6 +61,7 @@ Run the configuration tests with `rtk proxy env CGO_ENABLED=0 go test ./backend/
 - Store sessions in SQLite. Session cookies are opaque, `HttpOnly`, `SameSite=Lax`, and `Secure` outside explicitly enabled local development. Never put credentials, refresh tokens, OAuth codes, or Google access tokens in browser storage or URLs after the OAuth callback.
 - Protect state-changing requests with CSRF tokens. OAuth state is server-side, tied to the initiating session, single-use, and expires after 10 minutes.
 - `DRIVEDECK_TOKEN_ENCRYPTION_KEY` is a random 32-byte base64-encoded key. Encrypt every Google refresh token with AES-256-GCM and a new random nonce. Never log the key, nonce plus ciphertext, tokens, authorization codes, or file contents.
+- Drive refresh-token encryption uses the stored `google_account_id` as AES-GCM associated data. Use that same value when decrypting. Do not record OAuth callback query strings in reverse-proxy access logs.
 - Do not log request bodies, authorization headers, cookies, Drive API tokens, or file content. Avoid logging raw OAuth query parameters.
 - Use HTTPS in deployed environments. Validate redirect URIs and OAuth state. Apply login rate limiting and generic authentication errors.
 - Treat Drive file content as untrusted. Preview HTML and SVG without executing scripts in the app origin; use a sandboxed or non-executable representation.
