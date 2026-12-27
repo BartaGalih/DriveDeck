@@ -69,6 +69,9 @@ SET state = 'pending', error_message = NULL, progress_bytes = 0,
     started_at = NULL, finished_at = NULL, updated_at = CURRENT_TIMESTAMP
 WHERE id = ? AND state = 'failed';
 
+-- name: DeleteFinishedTransferJob :execrows
+DELETE FROM transfer_jobs WHERE id = ? AND state IN ('done', 'failed');
+
 -- name: RecoverInterruptedTransferJobs :exec
 UPDATE transfer_jobs
 SET state = 'pending', error_message = 'Transfer interrupted by server restart.',

@@ -159,6 +159,45 @@ func TestFailedTransferCanBeRetriedAndClaimedAgain(t *testing.T) {
 	}
 }
 
+func TestOnlyFinishedTransferJobsCanBeRemoved(t *testing.T) {
+	db, err := Open(context.Background(), filepath.Join(t.TempDir(), "remove-transfer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	queries := dbqueries.New(db)
+	for _, accountID := range []string{"source", "destination"} {
+		if err := queries.UpsertDriveAccount(context.Background(), dbqueries.UpsertDriveAccountParams{
+			ID: accountID, GoogleAccountID: "google-" + accountID, Email: accountID + "@example.test",
+			RefreshTokenCiphertext: []byte{1}, RefreshTokenNonce: make([]byte, 12),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"running-job", "done-job"} {
+		if err := queries.CreateTransferJob(context.Background(), dbqueries.CreateTransferJobParams{
+			ID: id, SourceAccountID: "source", DestinationAccountID: "destination", SourceFileID: "file-1", Operation: "copy",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if claimed, err := queries.ClaimTransferJob(context.Background(), "running-job"); err != nil || claimed != 1 {
+		t.Fatalf("claim active job: claimed=%d err=%v", claimed, err)
+	}
+	if claimed, err := queries.ClaimTransferJob(context.Background(), "done-job"); err != nil || claimed != 1 {
+		t.Fatalf("claim done job: claimed=%d err=%v", claimed, err)
+	}
+	if err := queries.CompleteTransferJob(context.Background(), dbqueries.CompleteTransferJobParams{DestinationFileID: sql.NullString{String: "copy-1", Valid: true}, ID: "done-job"}); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := queries.DeleteFinishedTransferJob(context.Background(), "running-job"); err != nil || deleted != 0 {
+		t.Fatalf("remove active job: deleted=%d err=%v, want 0", deleted, err)
+	}
+	if deleted, err := queries.DeleteFinishedTransferJob(context.Background(), "done-job"); err != nil || deleted != 1 {
+		t.Fatalf("remove completed job: deleted=%d err=%v, want 1", deleted, err)
+	}
+}
+
 func TestMigrateRollsBackFailedMigration(t *testing.T) {
 	db, err := sql.Open("sqlite", "file::memory:?cache=shared&_pragma=foreign_keys(1)")
 	if err != nil {

@@ -171,14 +171,14 @@ paths:
           schema:
             type: string
             enum: [name, modifiedTime]
-            default: name
+            default: modifiedTime
         - name: orderDirection
           in: query
           required: false
           schema:
             type: string
             enum: [asc, desc]
-            default: asc
+            default: desc
         - name: trashed
           in: query
           required: false
@@ -369,14 +369,14 @@ paths:
           schema:
             type: string
             enum: [name, modifiedTime]
-            default: name
+            default: modifiedTime
         - name: orderDirection
           in: query
           required: false
           schema:
             type: string
             enum: [asc, desc]
-            default: asc
+            default: desc
         - name: trashed
           in: query
           required: false
@@ -746,6 +746,34 @@ paths:
           $ref: '#/components/responses/CsrfFailure'
         '409':
           description: Transfer is not in a retryable state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/drive/transfers/{jobId}:
+    delete:
+      tags: [Transfers]
+      operationId: deleteFinishedTransferJob
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Finished or failed transfer removed from history.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+        '409':
+          description: Active transfers cannot be removed.
           content:
             application/json:
               schema:

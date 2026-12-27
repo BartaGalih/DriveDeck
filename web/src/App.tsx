@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronRight,
+  CircleX,
   Download,
   File,
   Folder,
@@ -60,6 +61,15 @@ type TransferJob = {
   retryCount: number;
   createdAt: string;
   updatedAt: string;
+};
+type UploadJob = {
+  id: string;
+  fileName: string;
+  accountId: string;
+  state: "uploading" | "processing" | "done" | "failed";
+  loaded: number;
+  total: number;
+  errorMessage?: string;
 };
 
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
@@ -143,13 +153,38 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
   const [confirmNativeMove, setConfirmNativeMove] = useState(false);
   const [transferBusy, setTransferBusy] = useState(false);
   const [transferTrayOpen, setTransferTrayOpen] = useState(true);
+  const [uploadJobs, setUploadJobs] = useState<UploadJob[]>([]);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [orderBy, setOrderBy] = useState<"name" | "modifiedTime">("modifiedTime");
+  const [orderDirection, setOrderDirection] = useState<"asc" | "desc">("desc");
   const uploadInput = useRef<HTMLInputElement>(null);
+  const previousTransferJobs = useRef<TransferJob[] | null>(null);
+  const hiddenTransferIds = useRef(new Set<string>());
+  const recentDoneTransferIds = useRef(new Set<string>());
   const activeAccount = accounts.find(account => account.id === selectedAccount) ?? null;
 
   async function loadTransferJobs() {
     try {
       const result = await api<{ jobs: TransferJob[] }>("/api/v1/drive/transfers");
-      setTransferJobs(result.jobs);
+      const previous = previousTransferJobs.current;
+      if (previous === null) {
+        for (const job of result.jobs) if (job.state === "done") hiddenTransferIds.current.add(job.id);
+      }
+      const newlyDone = previous ? result.jobs.filter(job => job.state === "done" && previous.some(old => old.id === job.id && old.state !== "done")) : [];
+      for (const job of newlyDone) {
+        recentDoneTransferIds.current.add(job.id);
+        window.setTimeout(() => {
+          recentDoneTransferIds.current.delete(job.id);
+          hiddenTransferIds.current.add(job.id);
+          setTransferJobs(current => current.filter(item => item.id !== job.id));
+        }, 10000);
+      }
+      if (newlyDone.length > 0) {
+        setRefreshVersion(version => version + 1);
+        void loadAccounts();
+      }
+      previousTransferJobs.current = result.jobs;
+      setTransferJobs(result.jobs.filter(job => !hiddenTransferIds.current.has(job.id) || recentDoneTransferIds.current.has(job.id)));
     } catch { /* The main file view remains usable if transfer polling fails. */ }
   }
 
@@ -176,7 +211,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
     let cancelled = false;
     setLoadingFiles(true);
     setError(null);
-    const params = new URLSearchParams({ pageSize: "100", orderBy: "name", orderDirection: "asc", trashed: String(trashView) });
+    const params = new URLSearchParams({ pageSize: "100", orderBy, orderDirection, trashed: String(trashView) });
     if (mergedView) {
       if (searchQuery) params.set("query", searchQuery);
     } else {
@@ -189,13 +224,13 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
       .catch(cause => { if (!cancelled) setError(cause instanceof Error ? cause.message : "Unable to load files."); })
       .finally(() => { if (!cancelled) setLoadingFiles(false); });
     return () => { cancelled = true; };
-  }, [selectedAccount, mergedView, folders, searchQuery, trashView]);
+  }, [selectedAccount, mergedView, folders, searchQuery, trashView, orderBy, orderDirection, refreshVersion]);
 
   async function loadMore() {
     if ((!mergedView && !selectedAccount) || !nextCursor || loadingMore) return;
     setLoadingMore(true);
     setError(null);
-    const params = new URLSearchParams({ pageSize: "100", orderBy: "name", orderDirection: "asc", cursor: nextCursor, trashed: String(trashView) });
+    const params = new URLSearchParams({ pageSize: "100", orderBy, orderDirection, cursor: nextCursor, trashed: String(trashView) });
     if (mergedView) {
       if (searchQuery) params.set("query", searchQuery);
     } else {
@@ -249,20 +284,60 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
   async function uploadFiles(filesToUpload: FileList | File[], accountId = selectedAccount, parentId = folders.at(-1)?.id) {
     if (!accountId) { setError("Choose a Drive account before uploading."); return; }
     for (const file of Array.from(filesToUpload)) {
+      const uploadId = crypto.randomUUID();
+      setUploadJobs(current => [{ id: uploadId, fileName: file.name, accountId, state: "uploading", loaded: 0, total: file.size }, ...current]);
       setBusyFile(file.name);
       try {
         const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
-        const form = new FormData();
-        form.append("file", file, file.name);
         const params = new URLSearchParams();
         if (parentId) params.set("parentId", parentId);
-        const response = await fetch(`/api/v1/drive/accounts/${accountId}/files?${params}`, { method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": csrf.token }, body: form });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.message ?? "Upload failed.");
-      } catch (cause) { setError(cause instanceof Error ? cause.message : `Unable to upload ${file.name}.`); break; }
+        await new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("POST", `/api/v1/drive/accounts/${accountId}/files?${params}`);
+          xhr.withCredentials = true;
+          xhr.setRequestHeader("X-CSRF-Token", csrf.token);
+          xhr.upload.onprogress = event => setUploadJobs(current => current.map(job => job.id === uploadId ? { ...job, loaded: event.loaded, total: event.lengthComputable ? event.total : file.size } : job));
+          xhr.upload.onload = () => setUploadJobs(current => current.map(job => job.id === uploadId ? { ...job, state: "processing", loaded: file.size } : job));
+          xhr.onload = () => {
+            let response: { message?: string } = {};
+            try { response = JSON.parse(xhr.responseText) as { message?: string }; } catch { /* An empty response is handled by status. */ }
+            if (xhr.status >= 200 && xhr.status < 300) resolve();
+            else reject(new Error(response.message ?? "Upload failed."));
+          };
+          xhr.onerror = () => reject(new Error("Network error while uploading."));
+          xhr.onabort = () => reject(new Error("Upload was interrupted."));
+          const form = new FormData();
+          form.append("file", file, file.name);
+          xhr.send(form);
+        });
+        setUploadJobs(current => current.map(job => job.id === uploadId ? { ...job, state: "done", loaded: file.size } : job));
+        setRefreshVersion(version => version + 1);
+        void loadAccounts();
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : `Unable to upload ${file.name}.`;
+        setUploadJobs(current => current.map(job => job.id === uploadId ? { ...job, state: "failed", errorMessage: message } : job));
+        setError(message);
+      }
     }
     setBusyFile(null);
-    if (!mergedView && selectedAccount === accountId) setFolders(current => [...current]);
+  }
+
+  function refreshWorkspace() {
+    setRefreshVersion(version => version + 1);
+    void loadAccounts();
+  }
+
+  async function dismissTransfer(job: TransferJob) {
+    try {
+      const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
+      await api(`/api/v1/drive/transfers/${job.id}`, { method: "DELETE", headers: { "X-CSRF-Token": csrf.token } });
+      hiddenTransferIds.current.add(job.id);
+      setTransferJobs(current => current.filter(item => item.id !== job.id));
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to remove transfer."); }
+  }
+
+  function dismissUpload(id: string) {
+    setUploadJobs(current => current.filter(job => job.id !== id));
   }
 
   async function renameFile(file: DriveFile) {
@@ -272,7 +347,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
       setBusyFile(file.id);
       const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
       await api(`/api/v1/drive/accounts/${file.accountId}/files/${file.id}`, { method: "PATCH", headers: { "X-CSRF-Token": csrf.token }, body: JSON.stringify({ name }) });
-      setFiles(current => current.map(item => item.id === file.id && item.accountId === file.accountId ? { ...item, name } : item));
+      refreshWorkspace();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to rename file."); }
     finally { setBusyFile(null); }
   }
@@ -282,7 +357,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
       setBusyFile(file.id);
       const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
       await api(`/api/v1/drive/accounts/${file.accountId}/files/${file.id}/trash`, { method: "POST", headers: { "X-CSRF-Token": csrf.token } });
-      setFiles(current => current.filter(item => item.id !== file.id || item.accountId !== file.accountId));
+      refreshWorkspace();
       setUndoFile(file);
       window.setTimeout(() => setUndoFile(current => current?.id === file.id ? null : current), 8000);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to move file to trash."); }
@@ -297,7 +372,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
       const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
       const restored = await api<DriveFile>(`/api/v1/drive/accounts/${file.accountId}/files/${file.id}/restore`, { method: "POST", headers: { "X-CSRF-Token": csrf.token } });
       setUndoFile(null);
-      setFiles(current => (trashView ? current.filter(item => item.id !== file.id || item.accountId !== file.accountId) : [...current, restored].sort((left, right) => left.name.localeCompare(right.name))));
+      refreshWorkspace();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to restore file."); }
     finally { setBusyFile(null); }
   }
@@ -308,11 +383,8 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
       setBusyFile(file.id);
       const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
       const moved = await api<DriveFile>(`/api/v1/drive/accounts/${file.accountId}/files/${file.id}/move`, { method: "POST", headers: { "X-CSRF-Token": csrf.token }, body: JSON.stringify({ parentId }) });
-      if (!mergedView && selectedAccount === file.accountId) {
-        const currentParent = folders.at(-1)?.id ?? "";
-        if (currentParent !== parentId) setFiles(current => current.filter(item => item.id !== file.id || item.accountId !== file.accountId));
-        else setFiles(current => current.map(item => item.id === file.id && item.accountId === file.accountId ? moved : item));
-      }
+      void moved;
+      refreshWorkspace();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to move file."); }
     finally { setBusyFile(null); setDraggingFile(null); }
   }
@@ -389,7 +461,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
         {error && <div className="inline-error" role="alert"><AlertCircle size={16} /><span>{error}</span><button className="text-button" onClick={() => activeAccount ? selectAccount(activeAccount.id) : void loadAccounts()}>Retry</button></div>}
         {driveWarnings.map(warning => <div className="inline-warning" role="status" key={warning.accountId}><AlertCircle size={16} /><span><strong>{warning.accountEmail}:</strong> {warning.message}</span>{warning.code === "drive_reconnect_required" && <button className="text-button" onClick={() => void startConnect(warning.accountId)}>Reconnect</button>}</div>)}
         {!loadingAccounts && accounts.length === 0 ? <section className="empty-state"><div className="empty-icon"><HardDrive size={22} /></div><h2>Connect a Google account to see your files.</h2><p>Your Drive workspace will appear here once an account is connected.</p><button className="primary-button" onClick={() => void startConnect()} disabled={connecting}>Add account<ArrowRight size={16} /></button></section> : <div className="file-table-wrap" onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void uploadFiles(event.dataTransfer.files); } }}>
-          <table className="file-table"><thead><tr><th>Name</th>{mergedView && <th>Account</th>}<th>Modified</th><th>Size</th><th aria-label="Actions" /></tr></thead>
+          <table className="file-table"><thead><tr><th><button className="sort-button" onClick={() => { setOrderDirection(orderBy === "name" ? (orderDirection === "asc" ? "desc" : "asc") : "asc"); setOrderBy("name"); }}>Name{orderBy === "name" ? orderDirection === "asc" ? " ↑" : " ↓" : ""}</button></th>{mergedView && <th>Account</th>}<th><button className="sort-button" onClick={() => { setOrderDirection(orderBy === "modifiedTime" ? (orderDirection === "asc" ? "desc" : "asc") : "desc"); setOrderBy("modifiedTime"); }}>Modified{orderBy === "modifiedTime" ? orderDirection === "asc" ? " ↑" : " ↓" : ""}</button></th><th>Size</th><th aria-label="Actions" /></tr></thead>
             <tbody>{loadingFiles ? <>{[0, 1, 2, 3, 4].map(row => <tr className="loading-row" key={row}><td><span className="skeleton line" /></td><td><span className="skeleton line short" /></td><td><span className="skeleton line short" /></td><td /></tr>)}</> : files.map(file => <tr key={file.id}>
               <td onDragOver={event => { if (file.isFolder && (event.dataTransfer.types.includes("Files") || event.dataTransfer.types.includes("application/x-drivedeck-file"))) event.preventDefault(); }} onDrop={event => { if (!file.isFolder) return; if (event.dataTransfer.files.length) { event.preventDefault(); event.stopPropagation(); void uploadFiles(event.dataTransfer.files, file.accountId, file.id); } else { const raw = event.dataTransfer.getData("application/x-drivedeck-file"); if (raw) { event.preventDefault(); event.stopPropagation(); const dragged = JSON.parse(raw) as DriveFile; void moveFile(dragged, file.id, file.accountId); } } }}><button className={`file-name ${file.isFolder ? "folder-name" : ""}`} draggable onDragStart={event => { event.dataTransfer.setData("application/x-drivedeck-file", JSON.stringify(file)); event.dataTransfer.effectAllowed = "move"; setDraggingFile(file); }} onDragEnd={() => setDraggingFile(null)} onClick={() => { if (!file.isFolder) { setPreviewFile(file); return; } if (mergedView) { setSelectedAccount(file.accountId); setMergedView(false); setSearchQuery(""); setSearchText(""); setFolders([{ id: file.id, name: file.name }]); } else { setFolders([...folders, { id: file.id, name: file.name }]); } }}><span className="file-icon">{file.isFolder ? <Folder size={17} /> : <File size={16} />}</span>{file.name}</button></td>
               {mergedView && <td className="file-meta account-cell">{file.accountEmail ?? accounts.find(account => account.id === file.accountId)?.email ?? "—"}</td>}
@@ -400,7 +472,10 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
         </div>}
       </section>
     </main>
-    {transferJobs.length > 0 && <section className={`transfer-tray ${transferTrayOpen ? "open" : "collapsed"}`} aria-label="Transfers"><header><button aria-expanded={transferTrayOpen} aria-controls="transfer-job-list" onClick={() => setTransferTrayOpen(open => !open)}><strong>Transfers</strong><span>{transferJobs.filter(job => job.state === "pending" || job.state === "running").length} active</span><ChevronDown size={15} /></button></header>{transferTrayOpen && <div className="transfer-job-list" id="transfer-job-list">{transferJobs.slice(0, 6).map(job => { const source = accounts.find(account => account.id === job.sourceAccountId)?.email ?? "Drive"; const destination = accounts.find(account => account.id === job.destinationAccountId)?.email ?? "Drive"; const hasProgress = job.totalBytes !== undefined && job.totalBytes > 0; const progressPercent = hasProgress ? Math.min(100, Math.round(((job.progressBytes ?? 0) / job.totalBytes!) * 100)) : undefined; return <article className="transfer-job" key={job.id}><div className="transfer-job-details"><strong>{job.sourceFileName || job.sourceFileId}</strong><span>{job.operation === "move" ? "Move" : "Copy"} · {source} → {destination}</span><small>{job.state}{job.errorMessage ? ` · ${job.errorMessage}` : ""}</small>{(job.state === "pending" || job.state === "running") && <div className={`transfer-progress ${progressPercent === undefined ? "indeterminate" : ""}`} role="progressbar" aria-label={`Transfer ${job.sourceFileName || job.sourceFileId}`} aria-valuemin={0} aria-valuemax={100} {...(progressPercent === undefined ? {} : { "aria-valuenow": progressPercent })}><span style={progressPercent === undefined ? undefined : { width: `${progressPercent}%` }} /></div>}</div>{job.state === "failed" && <button className="text-button" onClick={() => void retryTransfer(job)}>Retry</button>}</article>; })}</div>}</section>}
+    {(transferJobs.length > 0 || uploadJobs.length > 0 || selectedAccount !== null) && <section className={`transfer-tray ${transferTrayOpen ? "open" : "collapsed"}`} aria-label="Transfers and uploads"><header><button aria-expanded={transferTrayOpen} aria-controls="transfer-job-list" onClick={() => setTransferTrayOpen(open => !open)}><strong>Transfers & uploads</strong><span>{transferJobs.filter(job => job.state === "pending" || job.state === "running").length + uploadJobs.filter(job => job.state === "uploading" || job.state === "processing").length} active</span><ChevronDown size={15} /></button></header><button className="transfer-upload-action" onClick={() => uploadInput.current?.click()} disabled={!selectedAccount || Boolean(busyFile)}><Plus size={14} />Upload to {activeAccount?.email ?? "selected account"}</button>{transferTrayOpen && <div className="transfer-job-list" id="transfer-job-list">
+      {uploadJobs.map(job => { const account = accounts.find(item => item.id === job.accountId)?.email ?? "Drive"; const percent = job.total > 0 ? Math.min(100, Math.round(job.loaded / job.total * 100)) : undefined; const active = job.state === "uploading" || job.state === "processing"; return <article className="transfer-job" key={job.id}><div className="transfer-job-details"><strong>{job.fileName}</strong><span>Upload · {account}</span><small>{job.state === "failed" ? job.errorMessage : job.state === "processing" ? "Processing in Google Drive" : job.state === "done" ? "Complete" : `${formatSize(job.loaded)} / ${formatSize(job.total)}${percent === undefined ? "" : ` · ${percent}%`}`}</small>{active && <div className={`transfer-progress ${job.state === "processing" || percent === undefined ? "indeterminate" : ""}`} role="progressbar" aria-label={`Upload ${job.fileName}`} aria-valuemin={0} aria-valuemax={100} {...(job.state === "uploading" && percent !== undefined ? { "aria-valuenow": percent } : {})}><span style={job.state === "uploading" && percent !== undefined ? { width: `${percent}%` } : undefined} /></div>}</div>{!active && <button className="icon-button" aria-label={`Remove upload ${job.fileName}`} onClick={() => dismissUpload(job.id)}><X size={15} /></button>}</article>; })}
+      {transferJobs.slice(0, 6).map(job => { const source = accounts.find(account => account.id === job.sourceAccountId)?.email ?? "Drive"; const destination = accounts.find(account => account.id === job.destinationAccountId)?.email ?? "Drive"; const hasProgress = job.totalBytes !== undefined && job.totalBytes > 0; const progressPercent = hasProgress ? Math.min(100, Math.round(((job.progressBytes ?? 0) / job.totalBytes!) * 100)) : undefined; return <article className="transfer-job" key={job.id}><div className="transfer-job-details"><strong>{job.sourceFileName || job.sourceFileId}</strong><span>{job.operation === "move" ? "Move" : "Copy"} · {source} → {destination}</span><small>{job.state}{job.errorMessage ? ` · ${job.errorMessage}` : ""}{progressPercent !== undefined ? ` · ${progressPercent}%` : ""}</small>{(job.state === "pending" || job.state === "running") && <div className={`transfer-progress ${progressPercent === undefined ? "indeterminate" : ""}`} role="progressbar" aria-label={`Transfer ${job.sourceFileName || job.sourceFileId}`} aria-valuemin={0} aria-valuemax={100} {...(progressPercent === undefined ? {} : { "aria-valuenow": progressPercent })}><span style={progressPercent === undefined ? undefined : { width: `${progressPercent}%` }} /></div>}</div>{job.state === "failed" && <button className="text-button" onClick={() => void retryTransfer(job)}>Retry</button>}{(job.state === "failed" || job.state === "done") && <button className="icon-button" aria-label={`Remove ${job.operation} ${job.sourceFileName}`} onClick={() => void dismissTransfer(job)}><X size={15} /></button>}</article>; })}
+      </div>}</section>}
     {previewFile && <PreviewDialog file={previewFile} onClose={() => setPreviewFile(null)} />}
     {movingFile && <div className="dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setMovingFile(null); }}><section className="password-dialog move-dialog" role="dialog" aria-modal="true" aria-labelledby="move-title"><button className="dialog-close" aria-label="Close move dialog" onClick={() => setMovingFile(null)}><X size={17} /></button><h2 id="move-title">Move to folder</h2><p>{movingFile.name}</p><button className="move-destination" onClick={() => { void moveFile(movingFile, "", movingFile.accountId); setMovingFile(null); }}>Drive root</button>{files.filter(file => file.isFolder && file.accountId === movingFile.accountId && file.id !== movingFile.id).map(folder => <button className="move-destination" key={folder.id} onClick={() => { void moveFile(movingFile, folder.id, movingFile.accountId); setMovingFile(null); }}><Folder size={15} />{folder.name}</button>)}</section></div>}
     {transferFile && <div className="dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setTransferFile(null); }}><section className="password-dialog move-dialog" role="dialog" aria-modal="true" aria-labelledby="transfer-title"><button className="dialog-close" aria-label="Close transfer dialog" onClick={() => setTransferFile(null)}><X size={17} /></button><h2 id="transfer-title">Copy or move file</h2><p>{transferFile.name}</p><p className="transfer-route">From {accounts.find(account => account.id === transferFile.accountId)?.email ?? "Connected account"}</p><label htmlFor="transfer-destination">Destination account</label><select id="transfer-destination" className="upload-destination" value={transferDestination} onChange={event => setTransferDestination(event.target.value)}><option value="">Choose account</option>{accounts.filter(account => account.id !== transferFile.accountId && account.status === "connected").map(account => <option key={account.id} value={account.id}>{account.email}</option>)}</select>{transferDestination && (() => { const account = accounts.find(item => item.id === transferDestination); const free = account?.storageLimitBytes !== null && account?.storageLimitBytes !== undefined && account.storageUsedBytes !== null ? Math.max(0, account.storageLimitBytes - account.storageUsedBytes) : null; return <p className="transfer-storage">Available space: {formatSize(free)}</p>; })()}<p className="transfer-warning">Links, sharing settings, comments, and version history may not carry over.</p>{transferFile.mimeType.startsWith("application/vnd.google-apps.") && <label className="native-move-confirm"><input type="checkbox" checked={confirmNativeMove} onChange={event => setConfirmNativeMove(event.target.checked)} />For a move, confirm the original Google-native file can be moved to trash after verification.</label>}<div className="transfer-actions"><button className="secondary-button" onClick={() => void queueTransfer("copy")} disabled={!transferDestination || transferBusy}>{transferBusy ? "Queueing…" : "Copy"}</button><button className="primary-button" onClick={() => void queueTransfer("move")} disabled={!transferDestination || transferBusy || (transferFile.mimeType.startsWith("application/vnd.google-apps.") && !confirmNativeMove)}>{transferBusy ? "Queueing…" : "Move"}</button></div></section></div>}
@@ -411,9 +486,13 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
 
 function PreviewDialog({ file, onClose }: { file: DriveFile; onClose: () => void }) {
   const source = `/api/v1/drive/accounts/${file.accountId}/files/${file.id}/content?preview=true`;
-  const supported = (file.mimeType.startsWith("image/") && file.mimeType !== "image/svg+xml") || file.mimeType === "application/pdf" || file.mimeType.startsWith("text/") || file.mimeType.startsWith("audio/") || file.mimeType.startsWith("video/") || file.mimeType.startsWith("application/vnd.google-apps.");
+  const supportedType = (file.mimeType.startsWith("image/") && file.mimeType !== "image/svg+xml") || file.mimeType === "application/pdf" || file.mimeType.startsWith("text/") || file.mimeType.startsWith("audio/") || file.mimeType.startsWith("video/") || file.mimeType.startsWith("application/vnd.google-apps.");
+  const largeForPreview = file.sizeBytes !== null && file.sizeBytes > 50 * 1024 * 1024;
+  const supported = supportedType && !largeForPreview;
   const download = source.replace("preview=true", "preview=false");
-  return <div className="dialog-backdrop preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><section className="preview-dialog" role="dialog" aria-modal="true" aria-label={`Preview ${file.name}`}><header className="preview-header"><strong>{file.name}</strong>{file.webViewUrl && <a href={file.webViewUrl} target="_blank" rel="noreferrer">Open in Google Drive</a>}<a href={download} download><Download size={15} />Download</a><button className="dialog-close" aria-label="Close preview" onClick={onClose}><X size={17} /></button></header>{supported ? file.mimeType.startsWith("video/") ? <video controls src={source} /> : file.mimeType.startsWith("audio/") ? <audio controls src={source} /> : <iframe title={`Preview ${file.name}`} src={source} sandbox="allow-same-origin" /> : <div className="preview-unsupported"><File size={28} /><h2>Preview unavailable</h2><p>This file type cannot be safely previewed. Download it to view it.</p><a className="primary-button" href={download} download><Download size={15} />Download file</a></div>}</section></div>;
+  const account = file.accountEmail ?? "Connected account";
+  const unavailableReason = largeForPreview ? "This file is too large to preview here." : file.mimeType === "image/svg+xml" ? "SVG previews are disabled because they can contain active content." : "This file type cannot be safely previewed in DriveDeck.";
+  return <div className="dialog-backdrop preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><section className="preview-dialog" role="dialog" aria-modal="true" aria-label={`Preview ${file.name}`}><header className="preview-header"><strong>{file.name}</strong>{file.webViewUrl && <a href={file.webViewUrl} target="_blank" rel="noreferrer">Open in Google Drive</a>}<a href={download} download><Download size={15} />Download</a><button className="dialog-close" aria-label="Close preview" onClick={onClose}><X size={17} /></button></header>{supported ? file.mimeType.startsWith("video/") ? <video controls src={source} /> : file.mimeType.startsWith("audio/") ? <audio controls src={source} /> : <iframe title={`Preview ${file.name}`} src={source} sandbox="allow-same-origin" /> : <div className="preview-unsupported"><File size={28} /><h2>Preview unavailable</h2><p>{unavailableReason}</p><dl className="file-detail-list"><div><dt>Type</dt><dd>{file.mimeType}</dd></div><div><dt>Size</dt><dd>{formatSize(file.sizeBytes)}</dd></div><div><dt>Modified</dt><dd>{formatDate(file.modifiedTime)}</dd></div><div><dt>Account</dt><dd>{account}</dd></div></dl><div className="preview-fallback-actions"><a className="primary-button" href={download} download><Download size={15} />Download file</a>{file.webViewUrl && <a className="secondary-button" href={file.webViewUrl} target="_blank" rel="noreferrer">Open in Google Drive</a>}</div></div>}</section></div>;
 }
 
 function Storage({ account }: { account: Account }) {

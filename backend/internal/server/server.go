@@ -118,6 +118,7 @@ func (server *Server) Handler() http.Handler {
 	router.Get("/api/v1/drive/transfers", server.requireSession(server.listTransferJobs))
 	router.Post("/api/v1/drive/transfers", server.requireSession(server.createTransferJob))
 	router.Post("/api/v1/drive/transfers/{jobId}/retry", server.requireSession(server.retryTransferJob))
+	router.Delete("/api/v1/drive/transfers/{jobId}", server.requireSession(server.deleteTransferJob))
 	router.NotFound(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/api" || strings.HasPrefix(request.URL.Path, "/api/") {
 			writeError(writer, http.StatusNotFound, "not_found", "Resource not found.")
@@ -422,10 +423,10 @@ func (server *Server) listDriveFiles(writer http.ResponseWriter, request *http.R
 	parentID := query.Get("parentId")
 	orderBy, direction := query.Get("orderBy"), query.Get("orderDirection")
 	if orderBy == "" {
-		orderBy = "name"
+		orderBy = "modifiedTime"
 	}
 	if direction == "" {
-		direction = "asc"
+		direction = "desc"
 	}
 	if (orderBy != "name" && orderBy != "modifiedTime") || (direction != "asc" && direction != "desc") {
 		writeError(writer, http.StatusBadRequest, "invalid_order", "orderBy or orderDirection is invalid.")
@@ -606,10 +607,10 @@ func (server *Server) listMergedDriveFiles(writer http.ResponseWriter, request *
 	}
 	orderBy, direction := query.Get("orderBy"), query.Get("orderDirection")
 	if orderBy == "" {
-		orderBy = "name"
+		orderBy = "modifiedTime"
 	}
 	if direction == "" {
-		direction = "asc"
+		direction = "desc"
 	}
 	if (orderBy != "name" && orderBy != "modifiedTime") || (direction != "asc" && direction != "desc") {
 		writeError(writer, http.StatusBadRequest, "invalid_order", "orderBy or orderDirection is invalid.")

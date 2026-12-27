@@ -191,6 +191,23 @@ func (server *Server) retryTransferJob(writer http.ResponseWriter, request *http
 	writeJSON(writer, http.StatusAccepted, serializeTransferJob(job))
 }
 
+func (server *Server) deleteTransferJob(writer http.ResponseWriter, request *http.Request) {
+	if !server.validCSRF(request) {
+		writeError(writer, http.StatusForbidden, "csrf_failed", "CSRF token is invalid.")
+		return
+	}
+	deleted, err := dbqueries.New(server.db).DeleteFinishedTransferJob(request.Context(), chi.URLParam(request, "jobId"))
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, "internal_error", "Unable to remove transfer from the tray.")
+		return
+	}
+	if deleted != 1 {
+		writeError(writer, http.StatusConflict, "transfer_not_removable", "Only finished or failed transfers can be removed.")
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
 func serializeTransferJob(job dbqueries.TransferJob) map[string]any {
 	result := map[string]any{
 		"id": job.ID, "sourceAccountId": job.SourceAccountID, "destinationAccountId": job.DestinationAccountID,

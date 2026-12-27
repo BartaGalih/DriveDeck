@@ -480,6 +480,9 @@ func TestDriveFileListingUsesOpaquePaginationAndFolderScope(t *testing.T) {
 			t.Errorf("unexpected Drive API request: %s %s", request.Method, request.URL.String())
 			return googleTestResponse(http.StatusNotFound, `{}`), nil
 		}
+		if request.URL.Query().Get("orderBy") != "modifiedTime desc" {
+			t.Errorf("default file order = %q, want modifiedTime desc", request.URL.Query().Get("orderBy"))
+		}
 		if request.URL.Query().Get("pageToken") != "" {
 			return googleTestResponse(http.StatusOK, `{"files":[{"id":"root-c","name":"Gamma","mimeType":"text/plain","modifiedTime":"2026-01-01T00:00:00Z"}]}`), nil
 		}

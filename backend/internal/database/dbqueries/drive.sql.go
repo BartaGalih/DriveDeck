@@ -95,6 +95,18 @@ func (q *Queries) DeleteDriveAccount(ctx context.Context, id string) (int64, err
 	return result.RowsAffected()
 }
 
+const deleteFinishedTransferJob = `-- name: DeleteFinishedTransferJob :execrows
+DELETE FROM transfer_jobs WHERE id = ? AND state IN ('done', 'failed')
+`
+
+func (q *Queries) DeleteFinishedTransferJob(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteFinishedTransferJob, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const failTransferJob = `-- name: FailTransferJob :exec
 UPDATE transfer_jobs
 SET state = 'failed', error_message = ?, retry_count = retry_count + 1,
