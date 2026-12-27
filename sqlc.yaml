@@ -1,7 +1,11 @@
 version: '2'
 sql:
   - engine: sqlite
-    schema: backend/migrations/001_initial.sql
+    schema:
+      - backend/migrations/001_initial.sql
+      - backend/migrations/002_transfer_confirmation.sql
+      - backend/migrations/003_transfer_permission_cleanup.sql
+      - backend/migrations/004_transfer_file_name.sql
     queries: backend/internal/database/queries
     gen:
       go:

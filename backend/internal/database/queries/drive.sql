@@ -39,14 +39,17 @@ SELECT * FROM drive_file_cache WHERE account_id = ? AND drive_file_id = ?;
 -- name: CreateTransferJob :exec
 INSERT INTO transfer_jobs (
     id, source_account_id, destination_account_id, source_file_id,
-    operation, state, total_bytes, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, 'pending', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+    operation, state, total_bytes, confirm_native_move, source_file_name, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 
 -- name: GetTransferJob :one
 SELECT * FROM transfer_jobs WHERE id = ?;
 
 -- name: ListTransferJobs :many
 SELECT * FROM transfer_jobs ORDER BY created_at DESC, id DESC LIMIT ?;
+
+-- name: ListPendingTransferJobs :many
+SELECT * FROM transfer_jobs WHERE state = 'pending' ORDER BY created_at, id LIMIT ?;
 
 -- name: ClaimTransferJob :execrows
 UPDATE transfer_jobs
@@ -65,6 +68,23 @@ UPDATE transfer_jobs
 SET state = 'pending', error_message = NULL, progress_bytes = 0,
     started_at = NULL, finished_at = NULL, updated_at = CURRENT_TIMESTAMP
 WHERE id = ? AND state = 'failed';
+
+-- name: RecoverInterruptedTransferJobs :exec
+UPDATE transfer_jobs
+SET state = 'pending', error_message = 'Transfer interrupted by server restart.',
+    started_at = NULL, updated_at = CURRENT_TIMESTAMP
+WHERE state = 'running';
+
+-- name: UpdateTransferJobProgress :exec
+UPDATE transfer_jobs
+SET progress_bytes = ?, updated_at = CURRENT_TIMESTAMP
+WHERE id = ? AND state = 'running';
+
+-- name: SetTransferPermissionID :exec
+UPDATE transfer_jobs SET temporary_permission_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;
+
+-- name: ClearTransferPermissionID :exec
+UPDATE transfer_jobs SET temporary_permission_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?;
 
 -- name: CompleteTransferJob :exec
 UPDATE transfer_jobs

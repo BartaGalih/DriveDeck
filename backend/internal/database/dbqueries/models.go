@@ -67,19 +67,22 @@ type Session struct {
 }
 
 type TransferJob struct {
-	ID                   string
-	SourceAccountID      string
-	DestinationAccountID string
-	SourceFileID         string
-	DestinationFileID    sql.NullString
-	Operation            string
-	State                string
-	ErrorMessage         sql.NullString
-	ProgressBytes        sql.NullInt64
-	TotalBytes           sql.NullInt64
-	RetryCount           int64
-	CreatedAt            string
-	UpdatedAt            string
-	StartedAt            sql.NullString
-	FinishedAt           sql.NullString
+	ID                    string
+	SourceAccountID       string
+	DestinationAccountID  string
+	SourceFileID          string
+	DestinationFileID     sql.NullString
+	Operation             string
+	State                 string
+	ErrorMessage          sql.NullString
+	ProgressBytes         sql.NullInt64
+	TotalBytes            sql.NullInt64
+	RetryCount            int64
+	CreatedAt             string
+	UpdatedAt             string
+	StartedAt             sql.NullString
+	FinishedAt            sql.NullString
+	ConfirmNativeMove     int64
+	TemporaryPermissionID sql.NullString
+	SourceFileName        string
 }

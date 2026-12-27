@@ -30,6 +30,10 @@ type Server struct {
 	db            *sql.DB
 	config        config.Config
 	store         *auth.Store
+	workerCtx     context.Context
+	stopWorkers   context.CancelFunc
+	workerGroup   sync.WaitGroup
+	transferWake  chan struct{}
 	loginMu       sync.Mutex
 	loginAttempts map[string]loginAttempt
 	loginPrunedAt time.Time
@@ -55,10 +59,22 @@ func New(ctx context.Context, settings config.Config) (*Server, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Server{db: db, config: settings, store: store, loginAttempts: make(map[string]loginAttempt)}, nil
+	workerCtx, stopWorkers := context.WithCancel(context.Background())
+	server := &Server{db: db, config: settings, store: store, workerCtx: workerCtx, stopWorkers: stopWorkers, transferWake: make(chan struct{}, 1), loginAttempts: make(map[string]loginAttempt)}
+	if err := dbqueries.New(db).RecoverInterruptedTransferJobs(ctx); err != nil {
+		stopWorkers()
+		db.Close()
+		return nil, err
+	}
+	server.startTransferWorkers(2)
+	return server, nil
 }
 
-func (server *Server) Close() error { return server.db.Close() }
+func (server *Server) Close() error {
+	server.stopWorkers()
+	server.workerGroup.Wait()
+	return server.db.Close()
+}
 
 func (server *Server) Handler() http.Handler {
 	router := chi.NewRouter()
@@ -99,6 +115,9 @@ func (server *Server) Handler() http.Handler {
 	router.Post("/api/v1/drive/accounts/{accountId}/files/{fileId}/trash", server.requireSession(server.trashDriveFile))
 	router.Post("/api/v1/drive/accounts/{accountId}/files/{fileId}/restore", server.requireSession(server.restoreDriveFile))
 	router.Post("/api/v1/drive/accounts/{accountId}/files/{fileId}/move", server.requireSession(server.moveDriveFile))
+	router.Get("/api/v1/drive/transfers", server.requireSession(server.listTransferJobs))
+	router.Post("/api/v1/drive/transfers", server.requireSession(server.createTransferJob))
+	router.Post("/api/v1/drive/transfers/{jobId}/retry", server.requireSession(server.retryTransferJob))
 	router.NotFound(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/api" || strings.HasPrefix(request.URL.Path, "/api/") {
 			writeError(writer, http.StatusNotFound, "not_found", "Resource not found.")

@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  ChevronDown,
   ChevronRight,
   Download,
   File,
@@ -45,6 +46,21 @@ type DriveFile = {
 };
 type DriveWarning = { accountId: string; accountEmail: string; code: string; message: string };
 type FolderCrumb = { id: string; name: string };
+type TransferJob = {
+  id: string;
+  sourceAccountId: string;
+  destinationAccountId: string;
+  sourceFileId: string;
+  sourceFileName: string;
+  operation: "copy" | "move";
+  state: "pending" | "running" | "done" | "failed";
+  errorMessage?: string;
+  progressBytes?: number;
+  totalBytes?: number;
+  retryCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
 
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(path, {
@@ -121,8 +137,27 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
   const [undoFile, setUndoFile] = useState<DriveFile | null>(null);
   const [busyFile, setBusyFile] = useState<string | null>(null);
   const [draggingFile, setDraggingFile] = useState<DriveFile | null>(null);
+  const [transferJobs, setTransferJobs] = useState<TransferJob[]>([]);
+  const [transferFile, setTransferFile] = useState<DriveFile | null>(null);
+  const [transferDestination, setTransferDestination] = useState("");
+  const [confirmNativeMove, setConfirmNativeMove] = useState(false);
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [transferTrayOpen, setTransferTrayOpen] = useState(true);
   const uploadInput = useRef<HTMLInputElement>(null);
   const activeAccount = accounts.find(account => account.id === selectedAccount) ?? null;
+
+  async function loadTransferJobs() {
+    try {
+      const result = await api<{ jobs: TransferJob[] }>("/api/v1/drive/transfers");
+      setTransferJobs(result.jobs);
+    } catch { /* The main file view remains usable if transfer polling fails. */ }
+  }
+
+  useEffect(() => {
+    void loadTransferJobs();
+    const timer = window.setInterval(() => void loadTransferJobs(), 2500);
+    return () => window.clearInterval(timer);
+  }, []);
 
   async function loadAccounts() {
     setLoadingAccounts(true);
@@ -282,6 +317,37 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
     finally { setBusyFile(null); setDraggingFile(null); }
   }
 
+  async function queueTransfer(operation: "copy" | "move") {
+    if (!transferFile || !transferDestination) return;
+    setTransferBusy(true);
+    try {
+      const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
+      await api<TransferJob>("/api/v1/drive/transfers", {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrf.token },
+        body: JSON.stringify({
+          sourceAccountId: transferFile.accountId,
+          destinationAccountId: transferDestination,
+          sourceFileId: transferFile.id,
+          operation,
+          confirmNativeMove: confirmNativeMove && operation === "move",
+        }),
+      });
+      setTransferFile(null);
+      setConfirmNativeMove(false);
+      await loadTransferJobs();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to queue transfer."); }
+    finally { setTransferBusy(false); }
+  }
+
+  async function retryTransfer(job: TransferJob) {
+    try {
+      const csrf = await api<{ token: string }>("/api/v1/auth/csrf");
+      await api<TransferJob>(`/api/v1/drive/transfers/${job.id}/retry`, { method: "POST", headers: { "X-CSRF-Token": csrf.token } });
+      await loadTransferJobs();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to retry transfer."); }
+  }
+
   function selectAccount(id: string) { setSelectedAccount(id); setMergedView(false); setTrashView(false); setFolders([]); setSearchQuery(""); setSearchText(""); }
   function showMergedFiles() { setSelectedAccount(null); setMergedView(true); setTrashView(false); setFolders([]); }
   function showTrash() { setSelectedAccount(null); setMergedView(true); setTrashView(true); setFolders([]); setSearchQuery(""); setSearchText(""); }
@@ -303,7 +369,7 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
         <button className={`nav-item all-files-nav ${mergedView && !searchQuery ? "active" : ""}`} onClick={() => { showMergedFiles(); setSearchQuery(""); setSearchText(""); setSidebarOpen(false); }}><HardDrive size={15} />All files</button>
         <button className={`nav-item trash-target ${trashView ? "active" : ""} ${draggingFile ? "drag-active" : ""}`} onClick={() => { showTrash(); setSidebarOpen(false); }} onDragOver={event => { if (event.dataTransfer.types.includes("application/x-drivedeck-file")) event.preventDefault(); }} onDrop={event => { const raw = event.dataTransfer.getData("application/x-drivedeck-file"); if (raw) { event.preventDefault(); const file = JSON.parse(raw) as DriveFile; void trashFile(file); setSidebarOpen(false); } }}><Trash2 size={15} />Trash</button>
         <div className="sidebar-section-label">Accounts</div>
-        {loadingAccounts ? <div className="account-loading" aria-label="Loading accounts"><span className="skeleton line" /></div> : accounts.map(account => <button key={account.id} className={`account-nav ${selectedAccount === account.id ? "active" : ""}`} onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void uploadFiles(event.dataTransfer.files, account.id, undefined); setSidebarOpen(false); } }} onClick={() => { selectAccount(account.id); setSidebarOpen(false); }}>
+        {loadingAccounts ? <div className="account-loading" aria-label="Loading accounts"><span className="skeleton line" /></div> : accounts.map(account => <button key={account.id} className={`account-nav ${selectedAccount === account.id ? "active" : ""} ${draggingFile && draggingFile.accountId !== account.id && !draggingFile.isFolder ? "transfer-target" : ""}`} onDragOver={event => { if (event.dataTransfer.types.includes("Files") || event.dataTransfer.types.includes("application/x-drivedeck-file")) event.preventDefault(); }} onDrop={event => { const raw = event.dataTransfer.getData("application/x-drivedeck-file"); if (raw) { event.preventDefault(); const file = JSON.parse(raw) as DriveFile; if (file.accountId !== account.id && !file.isFolder) { setTransferFile(file); setTransferDestination(account.id); setConfirmNativeMove(false); } setDraggingFile(null); setSidebarOpen(false); } else if (event.dataTransfer.files.length) { event.preventDefault(); void uploadFiles(event.dataTransfer.files, account.id, undefined); setSidebarOpen(false); } }} onClick={() => { selectAccount(account.id); setSidebarOpen(false); }}>
           <span className="account-email">{account.email}</span>
           {account.status === "reconnect_required" ? <span className="reconnect-label"><AlertCircle size={13} />Reconnect</span> : <Storage account={account} />}
         </button>)}
@@ -327,15 +393,17 @@ function Home({ onSignOut }: { onSignOut: () => void }) {
             <tbody>{loadingFiles ? <>{[0, 1, 2, 3, 4].map(row => <tr className="loading-row" key={row}><td><span className="skeleton line" /></td><td><span className="skeleton line short" /></td><td><span className="skeleton line short" /></td><td /></tr>)}</> : files.map(file => <tr key={file.id}>
               <td onDragOver={event => { if (file.isFolder && (event.dataTransfer.types.includes("Files") || event.dataTransfer.types.includes("application/x-drivedeck-file"))) event.preventDefault(); }} onDrop={event => { if (!file.isFolder) return; if (event.dataTransfer.files.length) { event.preventDefault(); event.stopPropagation(); void uploadFiles(event.dataTransfer.files, file.accountId, file.id); } else { const raw = event.dataTransfer.getData("application/x-drivedeck-file"); if (raw) { event.preventDefault(); event.stopPropagation(); const dragged = JSON.parse(raw) as DriveFile; void moveFile(dragged, file.id, file.accountId); } } }}><button className={`file-name ${file.isFolder ? "folder-name" : ""}`} draggable onDragStart={event => { event.dataTransfer.setData("application/x-drivedeck-file", JSON.stringify(file)); event.dataTransfer.effectAllowed = "move"; setDraggingFile(file); }} onDragEnd={() => setDraggingFile(null)} onClick={() => { if (!file.isFolder) { setPreviewFile(file); return; } if (mergedView) { setSelectedAccount(file.accountId); setMergedView(false); setSearchQuery(""); setSearchText(""); setFolders([{ id: file.id, name: file.name }]); } else { setFolders([...folders, { id: file.id, name: file.name }]); } }}><span className="file-icon">{file.isFolder ? <Folder size={17} /> : <File size={16} />}</span>{file.name}</button></td>
               {mergedView && <td className="file-meta account-cell">{file.accountEmail ?? accounts.find(account => account.id === file.accountId)?.email ?? "—"}</td>}
-              <td className="file-meta">{formatDate(file.modifiedTime)}</td><td className="file-meta">{formatSize(file.sizeBytes)}</td><td className="row-actions"><button className="icon-button row-menu-trigger" aria-label={`Actions for ${file.name}`} title="Actions"><MoreVertical size={16} /></button><div className="action-menu"><button onClick={() => setPreviewFile(file)}>Preview</button><a href={`/api/v1/drive/accounts/${file.accountId}/files/${file.id}/content`} download><Download size={14} />Download</a>{!file.trashed && <><button onClick={() => void renameFile(file)} disabled={busyFile === file.id}><Pencil size={14} />Rename</button><button onClick={() => setMovingFile(file)} disabled={busyFile === file.id}><Folder size={14} />Move to folder</button><button className="danger-menu-item" onClick={() => void trashFile(file)} disabled={busyFile === file.id}><Trash2 size={14} />Move to trash</button></>}{file.trashed && <button onClick={() => { setUndoFile(file); void undoTrash(); }} disabled={busyFile === file.id}><Undo2 size={14} />Restore</button>}</div></td></tr>)}</tbody>
+              <td className="file-meta">{formatDate(file.modifiedTime)}</td><td className="file-meta">{formatSize(file.sizeBytes)}</td><td className="row-actions"><button className="icon-button row-menu-trigger" aria-label={`Actions for ${file.name}`} title="Actions"><MoreVertical size={16} /></button><div className="action-menu"><button onClick={() => setPreviewFile(file)}>Preview</button><a href={`/api/v1/drive/accounts/${file.accountId}/files/${file.id}/content`} download><Download size={14} />Download</a>{!file.trashed && <><button onClick={() => void renameFile(file)} disabled={busyFile === file.id}><Pencil size={14} />Rename</button><button onClick={() => setMovingFile(file)} disabled={busyFile === file.id}><Folder size={14} />Move to folder</button>{!file.isFolder && <button onClick={() => { setTransferFile(file); setTransferDestination(""); setConfirmNativeMove(false); }}>Copy or move to account</button>}<button className="danger-menu-item" onClick={() => void trashFile(file)} disabled={busyFile === file.id}><Trash2 size={14} />Move to trash</button></>}{file.trashed && <button onClick={() => { setUndoFile(file); void undoTrash(); }} disabled={busyFile === file.id}><Undo2 size={14} />Restore</button>}</div></td></tr>)}</tbody>
           </table>
           {!loadingFiles && !error && files.length === 0 && <div className="folder-empty">{searchQuery ? "No files match your search." : activeAccount ? "This folder is empty." : "No files found in connected accounts."}</div>}
           {nextCursor && <div className="load-more"><button className="secondary-button" onClick={() => void loadMore()} disabled={loadingMore}>{loadingMore ? "Loading…" : "Load more files"}</button></div>}
         </div>}
       </section>
     </main>
+    {transferJobs.length > 0 && <section className={`transfer-tray ${transferTrayOpen ? "open" : "collapsed"}`} aria-label="Transfers"><header><button aria-expanded={transferTrayOpen} aria-controls="transfer-job-list" onClick={() => setTransferTrayOpen(open => !open)}><strong>Transfers</strong><span>{transferJobs.filter(job => job.state === "pending" || job.state === "running").length} active</span><ChevronDown size={15} /></button></header>{transferTrayOpen && <div className="transfer-job-list" id="transfer-job-list">{transferJobs.slice(0, 6).map(job => { const source = accounts.find(account => account.id === job.sourceAccountId)?.email ?? "Drive"; const destination = accounts.find(account => account.id === job.destinationAccountId)?.email ?? "Drive"; const hasProgress = job.totalBytes !== undefined && job.totalBytes > 0; const progressPercent = hasProgress ? Math.min(100, Math.round(((job.progressBytes ?? 0) / job.totalBytes!) * 100)) : undefined; return <article className="transfer-job" key={job.id}><div className="transfer-job-details"><strong>{job.sourceFileName || job.sourceFileId}</strong><span>{job.operation === "move" ? "Move" : "Copy"} · {source} → {destination}</span><small>{job.state}{job.errorMessage ? ` · ${job.errorMessage}` : ""}</small>{(job.state === "pending" || job.state === "running") && <div className={`transfer-progress ${progressPercent === undefined ? "indeterminate" : ""}`} role="progressbar" aria-label={`Transfer ${job.sourceFileName || job.sourceFileId}`} aria-valuemin={0} aria-valuemax={100} {...(progressPercent === undefined ? {} : { "aria-valuenow": progressPercent })}><span style={progressPercent === undefined ? undefined : { width: `${progressPercent}%` }} /></div>}</div>{job.state === "failed" && <button className="text-button" onClick={() => void retryTransfer(job)}>Retry</button>}</article>; })}</div>}</section>}
     {previewFile && <PreviewDialog file={previewFile} onClose={() => setPreviewFile(null)} />}
     {movingFile && <div className="dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setMovingFile(null); }}><section className="password-dialog move-dialog" role="dialog" aria-modal="true" aria-labelledby="move-title"><button className="dialog-close" aria-label="Close move dialog" onClick={() => setMovingFile(null)}><X size={17} /></button><h2 id="move-title">Move to folder</h2><p>{movingFile.name}</p><button className="move-destination" onClick={() => { void moveFile(movingFile, "", movingFile.accountId); setMovingFile(null); }}>Drive root</button>{files.filter(file => file.isFolder && file.accountId === movingFile.accountId && file.id !== movingFile.id).map(folder => <button className="move-destination" key={folder.id} onClick={() => { void moveFile(movingFile, folder.id, movingFile.accountId); setMovingFile(null); }}><Folder size={15} />{folder.name}</button>)}</section></div>}
+    {transferFile && <div className="dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setTransferFile(null); }}><section className="password-dialog move-dialog" role="dialog" aria-modal="true" aria-labelledby="transfer-title"><button className="dialog-close" aria-label="Close transfer dialog" onClick={() => setTransferFile(null)}><X size={17} /></button><h2 id="transfer-title">Copy or move file</h2><p>{transferFile.name}</p><p className="transfer-route">From {accounts.find(account => account.id === transferFile.accountId)?.email ?? "Connected account"}</p><label htmlFor="transfer-destination">Destination account</label><select id="transfer-destination" className="upload-destination" value={transferDestination} onChange={event => setTransferDestination(event.target.value)}><option value="">Choose account</option>{accounts.filter(account => account.id !== transferFile.accountId && account.status === "connected").map(account => <option key={account.id} value={account.id}>{account.email}</option>)}</select>{transferDestination && (() => { const account = accounts.find(item => item.id === transferDestination); const free = account?.storageLimitBytes !== null && account?.storageLimitBytes !== undefined && account.storageUsedBytes !== null ? Math.max(0, account.storageLimitBytes - account.storageUsedBytes) : null; return <p className="transfer-storage">Available space: {formatSize(free)}</p>; })()}<p className="transfer-warning">Links, sharing settings, comments, and version history may not carry over.</p>{transferFile.mimeType.startsWith("application/vnd.google-apps.") && <label className="native-move-confirm"><input type="checkbox" checked={confirmNativeMove} onChange={event => setConfirmNativeMove(event.target.checked)} />For a move, confirm the original Google-native file can be moved to trash after verification.</label>}<div className="transfer-actions"><button className="secondary-button" onClick={() => void queueTransfer("copy")} disabled={!transferDestination || transferBusy}>{transferBusy ? "Queueing…" : "Copy"}</button><button className="primary-button" onClick={() => void queueTransfer("move")} disabled={!transferDestination || transferBusy || (transferFile.mimeType.startsWith("application/vnd.google-apps.") && !confirmNativeMove)}>{transferBusy ? "Queueing…" : "Move"}</button></div></section></div>}
     {undoFile && <div className="undo-toast" role="status"><span>Moved “{undoFile.name}” to trash.</span><button onClick={() => void undoTrash()} disabled={busyFile === undoFile.id}><Undo2 size={15} />Undo</button><button className="toast-close" aria-label="Dismiss undo" onClick={() => setUndoFile(null)}><X size={15} /></button></div>}
     {passwordOpen && <div className="dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setPasswordOpen(false); }}><section className="password-dialog" role="dialog" aria-modal="true" aria-labelledby="password-title"><button className="dialog-close" aria-label="Close" onClick={() => setPasswordOpen(false)}><X size={17} /></button><h2 id="password-title">Change password</h2><p>Enter your current password and choose a new one.</p><form onSubmit={changePassword}><label htmlFor="current-password">Current password</label><input id="current-password" name="currentPassword" type="password" autoComplete="current-password" required /><label htmlFor="new-password">New password</label><input id="new-password" name="newPassword" type="password" autoComplete="new-password" minLength={12} required /><button className="primary-button" type="submit">Save password</button></form></section></div>}
   </div>;

@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: DriveDeck API
   version: 1.0.0
-  description: API contract for DriveDeck milestones 1 and 2.
+  description: API contract for DriveDeck milestones 1 through 5.
 servers:
   - url: /
 tags:
@@ -10,6 +10,7 @@ tags:
   - name: Authentication
   - name: Drive accounts
   - name: Files
+  - name: Transfers
 paths:
   /api/v1/health:
     get:
@@ -654,6 +655,102 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /api/v1/drive/transfers:
+    get:
+      tags: [Transfers]
+      operationId: listTransferJobs
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Recent cross-account transfer jobs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                properties:
+                  jobs:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TransferJob'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Transfers]
+      operationId: createTransferJob
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sourceAccountId, destinationAccountId, sourceFileId, operation]
+              properties:
+                sourceAccountId:
+                  type: string
+                  format: uuid
+                destinationAccountId:
+                  type: string
+                  format: uuid
+                sourceFileId:
+                  type: string
+                operation:
+                  type: string
+                  enum: [copy, move]
+                confirmNativeMove:
+                  type: boolean
+                  default: false
+      responses:
+        '202':
+          description: Transfer job queued for processing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferJob'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+
+  /api/v1/drive/transfers/{jobId}/retry:
+    post:
+      tags: [Transfers]
+      operationId: retryTransferJob
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '202':
+          description: Failed transfer job queued for retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferJob'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+        '409':
+          description: Transfer is not in a retryable state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
 components:
   securitySchemes:
     sessionCookie:
@@ -725,6 +822,45 @@ components:
         message:
           type: string
           example: Authentication required.
+    TransferJob:
+      type: object
+      required: [id, sourceAccountId, destinationAccountId, sourceFileId, sourceFileName, operation, state, retryCount, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        sourceAccountId:
+          type: string
+          format: uuid
+        destinationAccountId:
+          type: string
+          format: uuid
+        sourceFileId:
+          type: string
+        sourceFileName:
+          type: string
+        destinationFileId:
+          type: string
+        operation:
+          type: string
+          enum: [copy, move]
+        state:
+          type: string
+          enum: [pending, running, done, failed]
+        errorMessage:
+          type: string
+        progressBytes:
+          type: integer
+          format: int64
+        totalBytes:
+          type: integer
+          format: int64
+        retryCount:
+          type: integer
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
     HealthResponse:
       type: object
       required: [status]

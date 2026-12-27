@@ -117,6 +117,48 @@ func TestTwoWorkersCannotClaimSameTransferJob(t *testing.T) {
 	}
 }
 
+func TestFailedTransferCanBeRetriedAndClaimedAgain(t *testing.T) {
+	db, err := Open(context.Background(), filepath.Join(t.TempDir(), "retry.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	queries := dbqueries.New(db)
+	for _, accountID := range []string{"source", "destination"} {
+		if err := queries.UpsertDriveAccount(context.Background(), dbqueries.UpsertDriveAccountParams{
+			ID: accountID, GoogleAccountID: "google-" + accountID, Email: accountID + "@example.test",
+			RefreshTokenCiphertext: []byte{1}, RefreshTokenNonce: make([]byte, 12),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := queries.CreateTransferJob(context.Background(), dbqueries.CreateTransferJobParams{
+		ID: "retry-job", SourceAccountID: "source", DestinationAccountID: "destination",
+		SourceFileID: "file-1", Operation: "copy",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := queries.ClaimTransferJob(context.Background(), "retry-job"); err != nil || claimed != 1 {
+		t.Fatalf("initial claim: claimed=%d err=%v", claimed, err)
+	}
+	if err := queries.FailTransferJob(context.Background(), dbqueries.FailTransferJobParams{ErrorMessage: sql.NullString{String: "temporary failure", Valid: true}, ID: "retry-job"}); err != nil {
+		t.Fatal(err)
+	}
+	if retried, err := queries.RetryTransferJob(context.Background(), "retry-job"); err != nil || retried != 1 {
+		t.Fatalf("retry: updated=%d err=%v", retried, err)
+	}
+	if claimed, err := queries.ClaimTransferJob(context.Background(), "retry-job"); err != nil || claimed != 1 {
+		t.Fatalf("reclaimed retry: claimed=%d err=%v", claimed, err)
+	}
+	job, err := queries.GetTransferJob(context.Background(), "retry-job")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.State != "running" || job.RetryCount != 1 {
+		t.Fatalf("retried job state/count = %q/%d, want running/1", job.State, job.RetryCount)
+	}
+}
+
 func TestMigrateRollsBackFailedMigration(t *testing.T) {
 	db, err := sql.Open("sqlite", "file::memory:?cache=shared&_pragma=foreign_keys(1)")
 	if err != nil {
@@ -147,16 +189,16 @@ func assertMigrationState(t *testing.T, db *sql.DB) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 {
-		t.Fatalf("expected one applied migration, got %d", count)
+	if count != 4 {
+		t.Fatalf("expected four applied migrations, got %d", count)
 
 	}
 	var version string
-	if err := db.QueryRow("SELECT version FROM schema_migrations").Scan(&version); err != nil {
+	if err := db.QueryRow("SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != "001" {
-		t.Fatalf("expected migration 001, got %s", version)
+	if version != "004" {
+		t.Fatalf("expected latest migration 004, got %s", version)
 	}
 	var settingsCount int
 	if err := db.QueryRow("SELECT COUNT(*) FROM app_settings").Scan(&settingsCount); err != nil {
