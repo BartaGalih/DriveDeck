@@ -151,10 +151,17 @@ paths:
           schema:
             type: string
             maxLength: 500
+        - name: foldersOnly
+          in: query
+          required: false
+          description: Return only folders. Use its opaque cursor to fetch all folder pages before requesting files.
+          schema:
+            type: boolean
+            default: false
         - name: cursor
           in: query
           required: false
-          description: Opaque encrypted cursor returned by a previous merged response. Keep query, pageSize, orderBy, and orderDirection unchanged.
+          description: Opaque encrypted cursor returned by a previous merged response. Keep query, pageSize, orderBy, orderDirection, trashed, and foldersOnly unchanged.
           schema:
             type: string
         - name: pageSize
@@ -351,7 +358,7 @@ paths:
             type: string
         - name: cursor
           in: query
-          description: Opaque encrypted continuation cursor returned by a previous response. Keep pageSize, parentId, orderBy, and orderDirection unchanged while using it.
+          description: Opaque encrypted continuation cursor returned by a previous response. Keep pageSize, parentId, orderBy, orderDirection, trashed, and foldersOnly unchanged while using it.
           required: false
           schema:
             type: string
@@ -383,9 +390,16 @@ paths:
           schema:
             type: boolean
             default: false
+        - name: foldersOnly
+          in: query
+          required: false
+          description: Return only folders. Use its opaque cursor to fetch all folder pages before requesting files.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
-          description: A page of folders and files for one account.
+          description: A page of files for one account; set foldersOnly to page through folders separately before loading files.
           content:
             application/json:
               schema:
@@ -459,6 +473,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+
+  /api/v1/drive/accounts/{accountId}/folders:
+    post:
+      tags: [Files]
+      operationId: createDriveFolder
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                parentId:
+                  type: string
+      responses:
+        '201':
+          description: Folder created in the selected Drive account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriveFile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
 
   /api/v1/drive/accounts/{accountId}/files/{fileId}:
     patch:

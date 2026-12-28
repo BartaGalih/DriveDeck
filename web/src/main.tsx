@@ -7,4 +7,6 @@ import "./milestone3.css";
 import "./milestone4.css";
 import "./warning.css";
 import "./milestone5.css";
+import "./ui-revision.css";
+import "./layout-revision.css";
 createRoot(document.getElementById("root")!).render(<StrictMode><App/></StrictMode>);

@@ -22,6 +22,60 @@ import (
 
 const maxUploadBytes int64 = 10 << 30
 
+func (server *Server) createDriveFolder(writer http.ResponseWriter, request *http.Request) {
+	if !server.validCSRF(request) {
+		writeError(writer, http.StatusForbidden, "csrf_failed", "CSRF token is invalid.")
+		return
+	}
+	account, ok := server.getActionAccount(writer, request)
+	if !ok {
+		return
+	}
+	var input struct {
+		Name     string `json:"name"`
+		ParentID string `json:"parentId"`
+	}
+	if !decodeJSON(writer, request, &input) {
+		return
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	if input.Name == "" || len(input.Name) > 255 {
+		writeError(writer, http.StatusBadRequest, "invalid_name", "Folder name must be between 1 and 255 characters.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(request.Context(), 30*time.Second)
+	defer cancel()
+	service, err := server.driveService(ctx, account)
+	if err != nil {
+		server.writeFileDriveError(writer, account, err)
+		return
+	}
+	folder := &drive.File{Name: input.Name, MimeType: "application/vnd.google-apps.folder"}
+	if input.ParentID != "" {
+		parent, err := service.Files.Get(input.ParentID).Fields("id,mimeType").Context(ctx).Do()
+		if err != nil {
+			server.writeFileDriveError(writer, account, classifyDriveAPIError(err))
+			return
+		}
+		if parent.MimeType != "application/vnd.google-apps.folder" {
+			writeError(writer, http.StatusBadRequest, "invalid_parent", "The destination must be a folder in this account.")
+			return
+		}
+		folder.Parents = []string{input.ParentID}
+	}
+	created, err := service.Files.Create(folder).Fields("id,name,mimeType,parents,size,modifiedTime,webViewLink,trashed").Context(ctx).Do()
+	if err != nil {
+		server.writeFileDriveError(writer, account, classifyDriveAPIError(err))
+		return
+	}
+	item, err := server.cacheAndSerializeDriveFile(ctx, account, created)
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, "internal_error", "Folder was created but metadata could not be cached.")
+		return
+	}
+	writeJSON(writer, http.StatusCreated, item)
+}
+
 func (server *Server) uploadDriveFile(writer http.ResponseWriter, request *http.Request) {
 	if !server.validCSRF(request) {
 		writeError(writer, http.StatusForbidden, "csrf_failed", "CSRF token is invalid.")

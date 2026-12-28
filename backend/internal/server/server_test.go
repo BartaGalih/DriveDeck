@@ -79,6 +79,15 @@ func TestDriveFileActionsStreamRenameTrashAndUpload(t *testing.T) {
 			}
 			uploadedBytes = body
 			return googleTestResponse(http.StatusOK, `{"id":"uploaded","name":"new.txt","mimeType":"text/plain","size":"12","modifiedTime":"2026-12-01T00:00:00Z"}`), nil
+		case request.URL.Path == "/drive/v3/files" && request.Method == http.MethodPost:
+			body, readErr := io.ReadAll(request.Body)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if !bytes.Contains(body, []byte(`"application/vnd.google-apps.folder"`)) || !bytes.Contains(body, []byte(`"name":"New folder"`)) {
+				t.Errorf("folder create payload is invalid: %s", body)
+			}
+			return googleTestResponse(http.StatusOK, `{"id":"folder-new","name":"New folder","mimeType":"application/vnd.google-apps.folder","parents":["root"],"modifiedTime":"2026-12-01T00:00:00Z"}`), nil
 		case request.URL.Path == "/drive/v3/files/file-1" && request.Method == http.MethodGet:
 			if request.URL.Query().Get("alt") == "media" {
 				rangeSeen = request.Header.Get("Range")
@@ -94,7 +103,7 @@ func TestDriveFileActionsStreamRenameTrashAndUpload(t *testing.T) {
 		case request.URL.Path == "/drive/v3/files/desc-folder" && request.Method == http.MethodGet:
 			return googleTestResponse(http.StatusOK, `{"id":"desc-folder","mimeType":"application/vnd.google-apps.folder","parents":["file-1"]}`), nil
 		case request.URL.Path == "/drive/v3/files/root" && request.Method == http.MethodGet:
-			return googleTestResponse(http.StatusOK, `{"id":"root","parents":[]}`), nil
+			return googleTestResponse(http.StatusOK, `{"id":"root","mimeType":"application/vnd.google-apps.folder","parents":[]}`), nil
 		case request.URL.Path == "/drive/v3/files/html-file" && request.Method == http.MethodGet:
 			return googleTestResponse(http.StatusOK, `{"id":"html-file","name":"unsafe.html","mimeType":"text/html","size":"20"}`), nil
 		case request.URL.Path == "/drive/v3/files/native-file" && request.Method == http.MethodGet:
@@ -263,6 +272,19 @@ func TestDriveFileActionsStreamRenameTrashAndUpload(t *testing.T) {
 	uploadResponse.Body.Close()
 	if uploadResponse.StatusCode != http.StatusCreated || !bytes.Contains(uploadedBytes, []byte("file-content")) {
 		t.Fatalf("resumable upload failed: status=%d uploadedBytes=%d", uploadResponse.StatusCode, len(uploadedBytes))
+	}
+	createFolder := requestWithContext(http.MethodPost, "/api/v1/drive/accounts/"+accountID+"/folders", `{"name":"New folder","parentId":"root"}`, map[string]string{"Content-Type": "application/json", "X-CSRF-Token": csrf.Token})
+	folderResponse, err := client.Do(createFolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var folderResult map[string]any
+	if err := json.NewDecoder(folderResponse.Body).Decode(&folderResult); err != nil {
+		t.Fatal(err)
+	}
+	folderResponse.Body.Close()
+	if folderResponse.StatusCode != http.StatusCreated || folderResult["id"] != "folder-new" || folderResult["isFolder"] != true {
+		t.Fatalf("folder create failed: status=%d body=%#v", folderResponse.StatusCode, folderResult)
 	}
 }
 
@@ -486,6 +508,9 @@ func TestDriveFileListingUsesOpaquePaginationAndFolderScope(t *testing.T) {
 		if request.URL.Query().Get("pageToken") != "" {
 			return googleTestResponse(http.StatusOK, `{"files":[{"id":"root-c","name":"Gamma","mimeType":"text/plain","modifiedTime":"2026-01-01T00:00:00Z"}]}`), nil
 		}
+		if strings.Contains(request.URL.Query().Get("q"), "mimeType = 'application/vnd.google-apps.folder'") {
+			return googleTestResponse(http.StatusOK, `{"files":[{"id":"folder-root","name":"Projects","mimeType":"application/vnd.google-apps.folder","parents":["root"],"modifiedTime":"2026-01-01T00:00:00Z"}]}`), nil
+		}
 		if rateLimited {
 			return googleTestResponse(http.StatusTooManyRequests, `{"error":{"message":"private provider response"}}`), nil
 		}
@@ -534,6 +559,10 @@ func TestDriveFileListingUsesOpaquePaginationAndFolderScope(t *testing.T) {
 	status, nested, _ := listPage("/api/v1/drive/accounts/" + accountID + "/files?parentId=folder-id")
 	if status != http.StatusOK || len(nested) != 1 || nested[0]["id"] != "nested" {
 		t.Fatalf("unexpected folder listing: status=%d files=%#v", status, nested)
+	}
+	status, foldersOnly, _ := listPage("/api/v1/drive/accounts/" + accountID + "/files?foldersOnly=true")
+	if status != http.StatusOK || len(foldersOnly) != 1 || foldersOnly[0]["isFolder"] != true {
+		t.Fatalf("unexpected folders-only listing: status=%d files=%#v", status, foldersOnly)
 	}
 	status, _, _ = listPage("/api/v1/drive/accounts/" + accountID + "/files?cursor=invalid")
 	if status != http.StatusBadRequest {

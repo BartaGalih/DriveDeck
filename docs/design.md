@@ -39,16 +39,18 @@ File type icon colors: PDF red, Sheets green, Docs blue, Slides amber, folders a
 +-----------+------------------------------------------+
 | DriveDeck | Breadcrumbs                  Search      |
 |           +------------------------------------------+
-| All files | Title                          [Upload]  |
-| Accounts  | [Folder] [Folder] [Folder] [Folder]      |
-|  account  | All  Documents  Sheets  PDFs  Images     |
-|  account  | [ ] Name   Account   Modified   Size  .. |
+| All files | Title                 [Upload] [New folder] |
+| Accounts  | Folders                                      |
+|  account  | [Folder tile] [Folder tile] [Folder tile]    |
+|  account  | Files                                        |
+|  account  | [ ] Name   Account   Modified   Size  ..     |
 | + Add     | [ ] ...                                  |
 | Trash     |                                          |
 +-----------+------------------------------------------+
 ```
 
 - Sidebar: 240px. Top bar: 56px. Main content: full width, 24px padding.
+- Sidebar and top bar stay visible while scrolling. The desktop sidebar can collapse to an icon rail; on narrow screens it becomes a drawer.
 - Right panel (360px) appears only for file details and preview. Double-click or Enter opens a large preview dialog.
 - Below 1024px the right panel becomes a full-screen dialog. Below 768px the sidebar becomes a drawer, and the table shows name, modified and actions.
 
@@ -56,7 +58,7 @@ File type icon colors: PDF red, Sheets green, Docs blue, Slides amber, folders a
 
 **Sidebar account:** email (truncated), thin storage bar, "8.2 GB of 15 GB used". Show "Reconnect" in danger color with an icon when the token fails.
 
-**Folder card:** folder icon, name, item count if known, account, actions menu. Four per row, wrapping on smaller screens.
+**Folder card:** folder icon, name, item count if known, account, actions menu. Render folders in a separate section above the file table as a wrapping tile grid.
 
 **File table:** checkbox, name with type icon, account, modified, size, actions menu. 44px rows, sortable headers, muted hover. Show "—" for unknown sizes.
 
@@ -64,7 +66,7 @@ File type icon colors: PDF red, Sheets green, Docs blue, Slides amber, folders a
 
 **Buttons:** primary is black with white text. Secondary is white with a border. Destructive uses danger.
 
-**Upload:** primary button with a menu to choose the destination account.
+**Upload:** open a dialog to choose the destination account and files; show the target folder. Place the New folder action beside Upload.
 
 **Copy/Move dialog:** file name, source, destination account with free space, warning that links, sharing, comments and history may not carry over.
 

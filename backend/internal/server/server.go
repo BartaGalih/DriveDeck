@@ -110,6 +110,7 @@ func (server *Server) Handler() http.Handler {
 	router.Post("/api/v1/drive/accounts/{accountId}/reconnect", server.requireSession(server.reconnectDriveAccount))
 	router.Get("/api/v1/drive/accounts/{accountId}/files", server.requireSession(server.listDriveFiles))
 	router.Post("/api/v1/drive/accounts/{accountId}/files", server.requireSession(server.uploadDriveFile))
+	router.Post("/api/v1/drive/accounts/{accountId}/folders", server.requireSession(server.createDriveFolder))
 	router.Patch("/api/v1/drive/accounts/{accountId}/files/{fileId}", server.requireSession(server.updateDriveFile))
 	router.Get("/api/v1/drive/accounts/{accountId}/files/{fileId}/content", server.requireSession(server.streamDriveFile))
 	router.Post("/api/v1/drive/accounts/{accountId}/files/{fileId}/trash", server.requireSession(server.trashDriveFile))
@@ -433,6 +434,11 @@ func (server *Server) listDriveFiles(writer http.ResponseWriter, request *http.R
 		return
 	}
 	trashed := query.Get("trashed") == "true"
+	foldersOnly := query.Get("foldersOnly") == "true"
+	if raw := query.Get("foldersOnly"); raw != "" && raw != "true" && raw != "false" {
+		writeError(writer, http.StatusBadRequest, "invalid_folder_filter", "foldersOnly must be true or false.")
+		return
+	}
 	if raw := query.Get("trashed"); raw != "" && raw != "true" && raw != "false" {
 		writeError(writer, http.StatusBadRequest, "invalid_trash_filter", "trashed must be true or false.")
 		return
@@ -441,15 +447,16 @@ func (server *Server) listDriveFiles(writer http.ResponseWriter, request *http.R
 	if cursor := query.Get("cursor"); cursor != "" {
 		decoded, err := decryptOpaqueCursor(server.config.TokenEncryptionKey, accountID, cursor)
 		var continuation struct {
-			AccountID string `json:"a"`
-			ParentID  string `json:"p"`
-			PageSize  int64  `json:"s"`
-			OrderBy   string `json:"o"`
-			Direction string `json:"d"`
-			Trashed   bool   `json:"x"`
-			PageToken string `json:"t"`
+			AccountID   string `json:"a"`
+			ParentID    string `json:"p"`
+			PageSize    int64  `json:"s"`
+			OrderBy     string `json:"o"`
+			Direction   string `json:"d"`
+			Trashed     bool   `json:"x"`
+			FoldersOnly bool   `json:"f"`
+			PageToken   string `json:"t"`
 		}
-		if err != nil || json.Unmarshal(decoded, &continuation) != nil || continuation.AccountID != accountID || continuation.ParentID != parentID || continuation.PageSize != pageSize || continuation.OrderBy != orderBy || continuation.Direction != direction || continuation.Trashed != trashed || continuation.PageToken == "" {
+		if err != nil || json.Unmarshal(decoded, &continuation) != nil || continuation.AccountID != accountID || continuation.ParentID != parentID || continuation.PageSize != pageSize || continuation.OrderBy != orderBy || continuation.Direction != direction || continuation.Trashed != trashed || continuation.FoldersOnly != foldersOnly || continuation.PageToken == "" {
 			writeError(writer, http.StatusBadRequest, "invalid_cursor", "The file cursor is invalid.")
 			return
 		}
@@ -481,6 +488,9 @@ func (server *Server) listDriveFiles(writer http.ResponseWriter, request *http.R
 	} else {
 		driveQuery += " and '" + strings.ReplaceAll(parentID, "'", "\\'") + "' in parents"
 	}
+	if foldersOnly {
+		driveQuery += " and mimeType = 'application/vnd.google-apps.folder'"
+	}
 	orderField := "name"
 	if orderBy == "modifiedTime" {
 		orderField = "modifiedTime"
@@ -508,13 +518,15 @@ func (server *Server) listDriveFiles(writer http.ResponseWriter, request *http.R
 	var nextCursor any
 	if page.NextPageToken != "" {
 		encoded, err := json.Marshal(struct {
-			AccountID string `json:"a"`
-			ParentID  string `json:"p"`
-			PageSize  int64  `json:"s"`
-			OrderBy   string `json:"o"`
-			Direction string `json:"d"`
-			PageToken string `json:"t"`
-		}{accountID, parentID, pageSize, orderBy, direction, page.NextPageToken})
+			AccountID   string `json:"a"`
+			ParentID    string `json:"p"`
+			PageSize    int64  `json:"s"`
+			OrderBy     string `json:"o"`
+			Direction   string `json:"d"`
+			Trashed     bool   `json:"x"`
+			FoldersOnly bool   `json:"f"`
+			PageToken   string `json:"t"`
+		}{accountID, parentID, pageSize, orderBy, direction, trashed, foldersOnly, page.NextPageToken})
 		if err != nil {
 			writeError(writer, http.StatusInternalServerError, "internal_error", "Unable to create the file cursor.")
 			return
@@ -566,13 +578,14 @@ func (server *Server) listDriveFiles(writer http.ResponseWriter, request *http.R
 }
 
 type mergedDriveCursor struct {
-	AccountIDs []string          `json:"a"`
-	Query      string            `json:"q"`
-	PageSize   int64             `json:"s"`
-	OrderBy    string            `json:"o"`
-	Direction  string            `json:"d"`
-	Trashed    bool              `json:"x"`
-	PageTokens map[string]string `json:"t"`
+	AccountIDs  []string          `json:"a"`
+	Query       string            `json:"q"`
+	PageSize    int64             `json:"s"`
+	OrderBy     string            `json:"o"`
+	Direction   string            `json:"d"`
+	Trashed     bool              `json:"x"`
+	FoldersOnly bool              `json:"f"`
+	PageTokens  map[string]string `json:"t"`
 }
 
 type mergedDrivePage struct {
@@ -617,6 +630,11 @@ func (server *Server) listMergedDriveFiles(writer http.ResponseWriter, request *
 		return
 	}
 	trashed := query.Get("trashed") == "true"
+	foldersOnly := query.Get("foldersOnly") == "true"
+	if raw := query.Get("foldersOnly"); raw != "" && raw != "true" && raw != "false" {
+		writeError(writer, http.StatusBadRequest, "invalid_folder_filter", "foldersOnly must be true or false.")
+		return
+	}
 	if raw := query.Get("trashed"); raw != "" && raw != "true" && raw != "false" {
 		writeError(writer, http.StatusBadRequest, "invalid_trash_filter", "trashed must be true or false.")
 		return
@@ -646,7 +664,7 @@ func (server *Server) listMergedDriveFiles(writer http.ResponseWriter, request *
 	if cursor := query.Get("cursor"); cursor != "" {
 		decoded, err := decryptOpaqueCursor(server.config.TokenEncryptionKey, "merged-drive-files", cursor)
 		var state mergedDriveCursor
-		if err != nil || json.Unmarshal(decoded, &state) != nil || !sameStrings(state.AccountIDs, accountIDs) || state.Query != search || state.PageSize != pageSize || state.OrderBy != orderBy || state.Direction != direction || state.Trashed != trashed || state.PageTokens == nil {
+		if err != nil || json.Unmarshal(decoded, &state) != nil || !sameStrings(state.AccountIDs, accountIDs) || state.Query != search || state.PageSize != pageSize || state.OrderBy != orderBy || state.Direction != direction || state.Trashed != trashed || state.FoldersOnly != foldersOnly || state.PageTokens == nil {
 			writeError(writer, http.StatusBadRequest, "invalid_cursor", "The file cursor is invalid or does not match this search.")
 			return
 		}
@@ -670,7 +688,7 @@ func (server *Server) listMergedDriveFiles(writer http.ResponseWriter, request *
 			continue
 		}
 		go func() {
-			page, err := server.fetchDriveFilePage(ctx, account, "", search, orderBy, direction, pageSize, pageTokens[account.ID], trashed)
+			page, err := server.fetchDriveFilePage(ctx, account, "", search, orderBy, direction, pageSize, pageTokens[account.ID], trashed, foldersOnly)
 			if err != nil {
 				results <- mergedDrivePage{account: account, err: err}
 				return
@@ -728,7 +746,7 @@ func (server *Server) listMergedDriveFiles(writer http.ResponseWriter, request *
 	var nextCursor any
 	for _, token := range nextTokens {
 		if token != "" {
-			encoded, err := json.Marshal(mergedDriveCursor{AccountIDs: accountIDs, Query: search, PageSize: pageSize, OrderBy: orderBy, Direction: direction, Trashed: trashed, PageTokens: nextTokens})
+			encoded, err := json.Marshal(mergedDriveCursor{AccountIDs: accountIDs, Query: search, PageSize: pageSize, OrderBy: orderBy, Direction: direction, Trashed: trashed, FoldersOnly: foldersOnly, PageTokens: nextTokens})
 			if err != nil {
 				writeError(writer, http.StatusInternalServerError, "internal_error", "Unable to create the file cursor.")
 				return
@@ -752,7 +770,7 @@ func (server *Server) listMergedDriveFiles(writer http.ResponseWriter, request *
 	writeJSON(writer, http.StatusOK, map[string]any{"files": items, "nextCursor": nextCursor, "warnings": warnings, "fetchedAt": time.Now().UTC().Format(time.RFC3339)})
 }
 
-func (server *Server) fetchDriveFilePage(ctx context.Context, account dbqueries.DriveAccount, parentID, search, orderBy, direction string, pageSize int64, pageToken string, trashed bool) (*drive.FileList, error) {
+func (server *Server) fetchDriveFilePage(ctx context.Context, account dbqueries.DriveAccount, parentID, search, orderBy, direction string, pageSize int64, pageToken string, trashed, foldersOnly bool) (*drive.FileList, error) {
 	service, err := server.driveService(ctx, account)
 	if err != nil {
 		return nil, err
@@ -766,6 +784,9 @@ func (server *Server) fetchDriveFilePage(ctx context.Context, account dbqueries.
 	} else if !trashed {
 		escaped := strings.ReplaceAll(strings.ReplaceAll(parentID, "\\", "\\\\"), "'", "\\'")
 		driveQuery += " and '" + escaped + "' in parents"
+	}
+	if foldersOnly {
+		driveQuery += " and mimeType = 'application/vnd.google-apps.folder'"
 	}
 	order := orderBy
 	if direction == "desc" {
