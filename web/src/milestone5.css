@@ -2,3 +2,4 @@
 .account-nav.transfer-target{outline:2px solid #6a9d83;background:#eaf5ef}
 .sort-button{padding:0;border:0;background:transparent;color:inherit;font:inherit;font-weight:600;cursor:pointer}.file-detail-list{display:grid;gap:8px;width:min(100%,420px);margin:12px 0;text-align:left}.file-detail-list>div{display:grid;grid-template-columns:90px minmax(0,1fr);gap:10px}.file-detail-list dt{color:#777}.file-detail-list dd{overflow-wrap:anywhere;margin:0;color:#222}.preview-fallback-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:8px}
 .transfer-upload-action{display:flex;align-items:center;gap:7px;margin:8px 12px;padding:7px 9px;border:1px solid #dedede;border-radius:7px;background:#fff;color:#222;font:inherit;font-size:12px}.transfer-upload-action:disabled{opacity:.5}
+.upload-picker{cursor:pointer}.upload-picker.disabled{opacity:.5;pointer-events:none}.action-menu.menu-open{display:grid}
